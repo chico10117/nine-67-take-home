@@ -347,48 +347,40 @@ function ActionCell({ item }: { item: InventoryListItemDto }) {
   );
 }
 
-function StockGauge({ item }: { item: InventoryListItemDto }) {
-  const rop = item.reorderPointUnits;
-  const avail = item.availableUnits;
-  const inbound = item.firmInboundUnits;
-  const position = avail + inbound;
-  const isExcess = item.excessUnits > 0;
-  const isUrgent = item.firstDeficitDay !== null && item.firstDeficitDay <= 30;
-  const scale = rop > 0 ? Math.max(rop * 2.2, position, 1) : Math.max(position, 1);
-  const availPct = Math.min(100, Math.round((avail / scale) * 100));
-  const inboundPct = Math.min(100 - availPct, Math.round((inbound / scale) * 100));
-  const ropPct = rop > 0 ? Math.min(96, Math.max(4, Math.round((rop / scale) * 100))) : null;
+function formatCoverLabel(daysOfSupply: number): string {
+  if (daysOfSupply >= 100) return `${Math.round(daysOfSupply).toLocaleString("en-US")}d cover`;
+  return `${daysOfSupply.toFixed(1)}d cover`;
+}
 
-  const barTone = isUrgent
-    ? "bg-critical"
-    : item.primaryReason === "late_supplier"
-      ? "bg-warning"
-      : isExcess
-        ? "bg-[#8c6223]"
-        : item.primaryReason === "rop_trigger"
-          ? "bg-rop"
-          : "bg-healthy";
+function CoverChip({ item }: { item: InventoryListItemDto }) {
+  const dos = item.daysOfSupply;
+  if (dos === null) {
+    return (
+      <span className="inline-flex items-center whitespace-nowrap rounded-full border border-hairline bg-subtle px-2 py-0.5 text-[11px] font-medium text-ink-3">
+        No demand
+      </span>
+    );
+  }
+
+  const tone =
+    dos < 14
+      ? { pill: "border-critical/20 bg-critical-soft text-critical", dot: "bg-critical" }
+      : dos <= 30
+        ? { pill: "border-warning/25 bg-warning-soft text-warning", dot: "bg-warning" }
+        : item.excessUnits > 0 || dos > 90
+          ? { pill: "border-excess/20 bg-excess-soft text-excess", dot: "bg-[#8c6223]" }
+          : { pill: "border-healthy/20 bg-healthy-soft text-healthy", dot: "bg-healthy" };
 
   return (
-    <div className="ml-auto flex w-[88px] items-center" aria-hidden>
-      <div className="relative h-[5px] w-full overflow-hidden rounded-full bg-subtle">
-        {availPct > 0 ? (
-          <div className={cx("absolute inset-y-0 left-0", barTone)} style={{ width: `${Math.max(3, availPct)}%` }} />
-        ) : null}
-        {inboundPct > 0 ? (
-          <div
-            className={cx("absolute inset-y-0 opacity-35", barTone)}
-            style={{ left: `${availPct}%`, width: `${Math.max(2, inboundPct)}%` }}
-          />
-        ) : null}
-        {ropPct !== null ? (
-          <div
-            className="absolute inset-y-0 w-[1.5px] bg-ink/75"
-            style={{ left: `${ropPct}%` }}
-          />
-        ) : null}
-      </div>
-    </div>
+    <span
+      className={cx(
+        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-0.5 text-[11px] font-semibold",
+        tone.pill,
+      )}
+    >
+      <span className={cx("h-1.5 w-1.5 shrink-0 rounded-full", tone.dot)} aria-hidden />
+      {formatCoverLabel(dos)}
+    </span>
   );
 }
 
@@ -403,16 +395,17 @@ function stockTooltip(item: InventoryListItemDto): string {
 }
 
 function StockCell({ item }: { item: InventoryListItemDto }) {
-  const low = item.daysOfSupply !== null && item.daysOfSupply < 14;
   return (
-    <div className="tabular-nums space-y-1.5 text-right" title={stockTooltip(item)}>
-      <div className="flex items-baseline justify-end gap-2">
+    <div className="tabular-nums text-right" title={stockTooltip(item)}>
+      <div className="flex items-center justify-end gap-2">
         <span className="text-[15px] font-semibold text-ink">{formatUnits(item.availableUnits)}</span>
-        <span className={cx("text-[12px]", low ? "font-medium text-critical" : "text-ink-3")}>
-          {item.daysOfSupply === null ? "—" : formatDos(item.daysOfSupply)}
-        </span>
+        <CoverChip item={item} />
       </div>
-      <StockGauge item={item} />
+      {item.firmInboundUnits > 0 ? (
+        <div className="mt-1 text-[11.5px] font-medium text-brand">
+          +{formatUnits(item.firmInboundUnits)} on order
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -470,7 +463,7 @@ function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: read
             <th scope="col" className="w-[140px] py-2.5 pl-5 pr-3 font-semibold">Priority</th>
             <th scope="col" className="py-2.5 pr-3 font-semibold">Product</th>
             <th scope="col" className="py-2.5 pr-3 font-semibold">Status</th>
-            <th scope="col" className="w-[130px] py-2.5 pr-4 text-right font-semibold">Stock</th>
+            <th scope="col" className="w-[184px] py-2.5 pr-4 text-right font-semibold">Stock · Cover</th>
             <th scope="col" className="w-[100px] py-2.5 pr-4 text-right font-semibold">Impact</th>
             <th scope="col" className="w-[190px] py-2.5 pr-5 font-semibold">Action</th>
           </tr>
@@ -541,7 +534,7 @@ function MobileCards({ items, rankOffset, onOpenSku }: { items: readonly Invento
             <div className="mt-2.5"><WhyCell item={item} /></div>
             <div className="mt-3 flex items-end justify-between gap-3">
               <ActionCell item={item} />
-              <div className="w-[120px] shrink-0"><StockCell item={item} /></div>
+              <div className="shrink-0"><StockCell item={item} /></div>
             </div>
           </button>
         </li>

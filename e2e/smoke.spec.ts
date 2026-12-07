@@ -484,15 +484,38 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await expect(ask.getByTestId("ask-turn")).toHaveCount(1);
   await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
 
-  // Visual strip: runway + category risk split filter sync.
+  // Visual strip: runway + category risk split filter sync + in-flow expand/collapse.
   const visuals = page.getByTestId("morning-visuals");
   await expect(visuals).toBeVisible();
+  const catSection = visuals.locator("section").nth(1);
+  const runwaySection = visuals.locator("section").nth(0);
+  await expect(catSection).toHaveAttribute("data-expanded", "false");
   const filterResp = page.waitForResponse((r) => r.url().includes("/api/inventory?") && r.url().includes("category=kitchen_cookware") && r.status() === 200);
   await visuals.getByRole("button", { name: /Kitchen/i }).click();
   await filterResp;
+  // Clicking a category filter row must NOT accidentally toggle card expansion.
+  await expect(catSection).toHaveAttribute("data-expanded", "false");
   await expect(page.locator("#f-cat")).toHaveValue("kitchen_cookware");
   await visuals.getByRole("button", { name: /Clear filter/i }).click();
   await expect(page.locator("#f-cat")).toHaveValue("");
+
+  // Expanding Risk by Category shows full category labels + SKU counts inline; Escape collapses.
+  await visuals.getByRole("button", { name: "Expand risk by category" }).click();
+  await expect(catSection).toHaveAttribute("data-expanded", "true");
+  await expect(catSection).toContainText("Kitchen & Cookware");
+  await page.keyboard.press("Escape");
+  await expect(catSection).toHaveAttribute("data-expanded", "false");
+
+  // Expanding Stockout Runway reveals the 3 urgency bands; collapse button closes it.
+  await visuals.getByRole("button", { name: "Expand 30-day stockout runway" }).click();
+  await expect(runwaySection).toHaveAttribute("data-expanded", "true");
+  await expect(runwaySection).toContainText("Days 1–10 · urgent");
+  await visuals.getByRole("button", { name: "Collapse 30-day stockout runway" }).click();
+  await expect(runwaySection).toHaveAttribute("data-expanded", "false");
+
+  // Priority table Stock · Cover column renders Days-of-Cover traffic-light chips.
+  await expect(page.getByRole("columnheader", { name: "Stock · Cover" })).toBeVisible();
+  await expect(rows(page).first()).toContainText(/\d+(\.\d)?d cover/);
 
   // Footer glossary starts collapsed and expands on click.
   const glossaryBtn = page.getByRole("button", { name: /Glossary & acronyms/i });
