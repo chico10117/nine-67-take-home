@@ -18,7 +18,7 @@ const NAV = [
 export function MeridianMark({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 28 28" aria-hidden className={className}>
-      <rect x="0.5" y="0.5" width="27" height="27" rx="2" fill="#17365d" />
+      <rect x="0.5" y="0.5" width="27" height="27" rx="6" fill="#17365d" />
       <path d="M14 4 V24" stroke="#f8f7f4" strokeWidth="1.2" />
       <path d="M5 18 Q14 6 23 18" fill="none" stroke="#f8f7f4" strokeWidth="1.6" />
       <circle cx="14" cy="12" r="1.8" fill="#f8f7f4" />
