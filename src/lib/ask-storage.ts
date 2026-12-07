@@ -1,16 +1,16 @@
 import { z } from "zod";
-import { AskResponseDtoSchema, type AskResponseDto } from "@/contracts";
+import { ASK_QUESTION_MAX_CHARS, AskResponseDtoSchema, type AskResponseDto } from "@/contracts";
 
 const LEGACY_SESSION_PREFIX = "meridian.ask.thread.v1:";
 const STORAGE_PREFIX = "meridian.ask.history.v2:";
-const MAX_CONVERSATIONS = 20;
-const MAX_TURNS_PER_CONVERSATION = 12;
+export const MAX_CONVERSATIONS = 20;
+export const MAX_TURNS_PER_CONVERSATION = 12;
 const MAX_TITLE_CHARS = 120;
 
 const StoredTurnSchema = z
   .object({
     id: z.number().int().positive(),
-    question: z.string().min(1).max(600),
+    question: z.string().min(1).max(ASK_QUESTION_MAX_CHARS),
     response: AskResponseDtoSchema,
   })
   .strict();
@@ -84,6 +84,33 @@ function normalizeConversations(conversations: readonly StoredAskConversation[])
     .slice(0, MAX_CONVERSATIONS);
 }
 
+/** Keeps every conversation and turn that still validates; drops only the invalid ones. */
+function salvageHistory(value: unknown): StoredAskHistory {
+  if (typeof value !== "object" || value === null) return EMPTY_HISTORY;
+  const record = value as { activeId?: unknown; conversations?: unknown };
+  if (!Array.isArray(record.conversations)) return EMPTY_HISTORY;
+  const kept: StoredAskConversation[] = [];
+  for (const candidate of record.conversations.slice(0, MAX_CONVERSATIONS)) {
+    if (typeof candidate !== "object" || candidate === null) continue;
+    const rawTurns = (candidate as { turns?: unknown }).turns;
+    const turns = Array.isArray(rawTurns)
+      ? rawTurns.flatMap((turn) => {
+          const parsed = StoredTurnSchema.safeParse(turn);
+          return parsed.success ? [parsed.data] : [];
+        })
+      : [];
+    const parsed = StoredConversationSchema.safeParse({
+      ...candidate,
+      turns: turns.slice(-MAX_TURNS_PER_CONVERSATION),
+    });
+    if (parsed.success) kept.push(parsed.data);
+  }
+  const conversations = normalizeConversations(kept);
+  const activeId =
+    typeof record.activeId === "string" && conversations.some((c) => c.id === record.activeId) ? record.activeId : null;
+  return { activeId, conversations };
+}
+
 /** Loads ChatGPT-style browser-local conversation history scoped to `userId` (migrating any legacy tab thread). */
 export function loadAskHistory(userId: string): StoredAskHistory {
   if (typeof window === "undefined" || !userId) return EMPTY_HISTORY;
@@ -98,6 +125,12 @@ export function loadAskHistory(userId: string): StoredAskHistory {
             ? parsed.data.activeId
             : null;
         return { activeId, conversations };
+      }
+      // Salvage valid conversations/turns instead of wiping the whole history over one bad entry.
+      const salvaged = salvageHistory(JSON.parse(raw) as unknown);
+      if (salvaged.conversations.length > 0) {
+        saveAskHistory(userId, salvaged);
+        return salvaged;
       }
       window.localStorage.removeItem(keyFor(userId));
     }

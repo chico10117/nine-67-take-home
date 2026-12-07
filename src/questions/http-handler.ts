@@ -10,6 +10,9 @@ import {
   writeAuditEvent,
 } from "@/access";
 import {
+  ASK_HISTORY_MAX_MESSAGES,
+  ASK_HISTORY_MESSAGE_MAX_CHARS,
+  ASK_QUESTION_MAX_CHARS,
   AskRequestSchema,
   AskStreamEventSchema,
   type AskRequest,
@@ -18,7 +21,12 @@ import {
 import { AskAbortedError, answerQuestion, type AnswerMeta } from "@/questions/service";
 import type { AskDataPort } from "@/questions/types";
 
-export const QUESTION_MAX_BYTES = 24_576;
+/**
+ * Byte cap for Ask request bodies, derived from the character limits: up to 3 UTF-8 bytes per character
+ * (e.g. CJK) for the question and every history message, plus 8 KiB of JSON overhead (~152 KiB today).
+ */
+export const QUESTION_MAX_BYTES =
+  (ASK_QUESTION_MAX_CHARS + ASK_HISTORY_MAX_MESSAGES * ASK_HISTORY_MESSAGE_MAX_CHARS) * 3 + 8_192;
 
 export interface AskHandlerDeps {
   readonly dataPort: AskDataPort | (() => AskDataPort);
@@ -97,7 +105,7 @@ async function preflightAskRequest(
       response: jsonError(
         400,
         "INVALID_REQUEST",
-        "Enter a plain-English question between 2 and 600 characters.",
+        `Enter a plain-English question between 2 and ${ASK_QUESTION_MAX_CHARS} characters, with at most ${ASK_HISTORY_MAX_MESSAGES} prior messages of up to ${ASK_HISTORY_MESSAGE_MAX_CHARS} characters each.`,
         auth.session.requestId,
       ),
     };

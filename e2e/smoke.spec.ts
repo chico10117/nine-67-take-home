@@ -3,7 +3,7 @@
  *
  * - Credentials come from `.env.local` / `process.env` (`DEMO_USER_EMAIL`, `DEMO_USER_PASSWORD`)
  *   and are never hardcoded or logged.
- * - `/api/ask` budget (15/min/user, shared by `/api/ask` + `/api/ask/stream`): 5 POSTs in test 6 and 1 in
+ * - `/api/ask` budget (30/min/user, shared by `/api/ask` + `/api/ask/stream`): 5 POSTs in test 6 and 1 in
  *   test 12 on desktop-chromium, plus 1 on mobile-chromium (7 total).
  * - Exactly one bad-password attempt (desktop only) against a non-existent account so the demo
  *   account never locks out.

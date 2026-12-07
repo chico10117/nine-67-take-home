@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { closeDbPools, getAiReadonlySql, getErrorCode, getMigrationSql, getRuntimeSql, loadLocalEnv } from "@db/client";
 import { closeAccessSql } from "@/access";
-import { AskResponseDtoSchema, AskStreamEventSchema, SAMPLE_ASK_QUESTIONS, SnapshotSummaryDtoSchema, SuppliersResponseDtoSchema } from "@/contracts";
+import { ASK_RATE_LIMIT_PER_MINUTE, AskResponseDtoSchema, AskStreamEventSchema, SAMPLE_ASK_QUESTIONS, SnapshotSummaryDtoSchema, SuppliersResponseDtoSchema } from "@/contracts";
 import { executeSandboxedReadonlySql } from "@/inventory";
 import { POST as askPost } from "@/app/api/ask/route";
 import { POST as askStreamPost } from "@/app/api/ask/stream/route";
@@ -195,7 +195,7 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
     }
   });
 
-  it("blocks prompt/SQL injection locally, enforces 15/min Postgres rate limit, and never logs raw question text", async () => {
+  it("blocks prompt/SQL injection locally, enforces 30/min Postgres rate limit, and never logs raw question text", async () => {
     const mig = getMigrationSql();
     await mig`DELETE FROM public.rate_buckets WHERE bucket_key = ${`ask:user:${userId}`}`;
 
@@ -210,8 +210,8 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
     const injDto = AskResponseDtoSchema.parse(await injRes.json());
     expect(injDto.status).toBe("unsupported");
 
-    // 14 more requests consume slots 2..15; 16th must return 429 with Retry-After.
-    for (let i = 2; i <= 15; i++) {
+    // 29 more requests consume slots 2..30; the 31st must return 429 with Retry-After.
+    for (let i = 2; i <= ASK_RATE_LIMIT_PER_MINUTE; i++) {
       const ok = await askPost(
         new Request(`${ORIGIN}/api/ask`, {
           method: "POST",

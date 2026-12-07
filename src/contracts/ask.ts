@@ -104,9 +104,11 @@ export const ParsedAskIntentSchema = z
   });
 export type ParsedAskIntent = z.infer<typeof ParsedAskIntentSchema>;
 
-export const ASK_QUESTION_MAX_CHARS = 600;
-export const ASK_HISTORY_MAX_MESSAGES = 8;
-export const ASK_HISTORY_MESSAGE_MAX_CHARS = 1500;
+export const ASK_QUESTION_MAX_CHARS = 1200;
+export const ASK_HISTORY_MAX_MESSAGES = 16;
+export const ASK_HISTORY_MESSAGE_MAX_CHARS = 3000;
+/** Ask the Data requests per user per minute, shared by `/api/ask` and `/api/ask/stream`. */
+export const ASK_RATE_LIMIT_PER_MINUTE = 30;
 
 /** One prior turn of the browser-held thread (never persisted server-side). */
 export const AskHistoryMessageSchema = z

@@ -213,7 +213,7 @@ describe("bounded JSON reader & rate-limit policy alignment", () => {
   it("aligns login account and IP failure policies with SPEC.md (5 per 15m)", () => {
     expect(RATE_LIMIT_POLICIES.loginFailureAccount).toEqual({ maxHits: 5, windowSeconds: 900 });
     expect(RATE_LIMIT_POLICIES.loginFailureIp).toEqual({ maxHits: 5, windowSeconds: 900 });
-    expect(RATE_LIMIT_POLICIES.askPerUser).toEqual({ maxHits: 15, windowSeconds: 60 });
+    expect(RATE_LIMIT_POLICIES.askPerUser).toEqual({ maxHits: 30, windowSeconds: 60 });
   });
 });
 

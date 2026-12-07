@@ -20,6 +20,7 @@ import {
   ASK_HISTORY_MAX_MESSAGES,
   ASK_HISTORY_MESSAGE_MAX_CHARS,
   ASK_QUESTION_MAX_CHARS,
+  ASK_RATE_LIMIT_PER_MINUTE,
   RECOMMENDED_ACTIONS,
   SAMPLE_ASK_QUESTIONS,
   type AskColumn,
@@ -34,6 +35,8 @@ import {
   createConversationId,
   loadAskHistory,
   makeConversationTitle,
+  MAX_CONVERSATIONS,
+  MAX_TURNS_PER_CONVERSATION,
   saveAskHistory,
   type StoredAskConversation,
 } from "@/lib/ask-storage";
@@ -397,15 +400,15 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
           title: existing?.title ?? makeConversationTitle(bounded),
           createdAt: existing?.createdAt ?? now,
           updatedAt: now,
-          turns: [...priorTurns, { id: seq, question: bounded, response }].slice(-12),
+          turns: [...priorTurns, { id: seq, question: bounded, response }].slice(-MAX_TURNS_PER_CONVERSATION),
         };
-        return [updated, ...prev.filter((c) => c.id !== convId)].slice(0, 20);
+        return [updated, ...prev.filter((c) => c.id !== convId)].slice(0, MAX_CONVERSATIONS);
       });
     } catch (err: unknown) {
       if (seq !== requestSeqRef.current || isAbortError(err)) return;
       const message =
         isApiError(err) && err.status === 429
-          ? `Ask the Data allows 15 questions per minute. Please wait ${err.retryAfterSeconds ?? 60} second${err.retryAfterSeconds === 1 ? "" : "s"} and try again.`
+          ? `Ask the Data allows ${ASK_RATE_LIMIT_PER_MINUTE} questions per minute. Please wait ${err.retryAfterSeconds ?? 60} second${err.retryAfterSeconds === 1 ? "" : "s"} and try again.`
           : describeError(err, "Ask the Data is temporarily unavailable. Try again, or use a sample question.");
       setTurns((prev) =>
         prev.map((turn) => (turn.id === seq ? { id: seq, status: "error", question: bounded, message } : turn)),

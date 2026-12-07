@@ -132,7 +132,7 @@ describe("POST /api/ask handler", () => {
   it("rejects extra keys and oversized bodies before consuming the rate limit", async () => {
     const extra = await handler(post({ question: "Which products will run out?", sql: "SELECT 1" }));
     expect(extra.status).toBe(400);
-    const huge = await handler(post({ question: "x".repeat(26_000) }));
+    const huge = await handler(post({ question: "x".repeat(200_000) }));
     expect(huge.status).toBe(413);
     const broken = await handler(post("{"));
     expect(broken.status).toBe(400);
@@ -151,7 +151,7 @@ describe("POST /api/ask handler", () => {
     expect(response.headers.get("Retry-After")).toBe("42");
     expect(mocks.consumeRateLimit).toHaveBeenCalledWith(
       "ask:user:user-1",
-      expect.objectContaining({ maxHits: 15, windowSeconds: 60 }),
+      expect.objectContaining({ maxHits: 30, windowSeconds: 60 }),
     );
     expect(mocks.writeAuditEvent).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -225,7 +225,7 @@ describe("POST /api/ask/stream handler", () => {
     const anon = await streamHandler(postStream({ question: "who are you?" }));
     expect(anon.status).toBe(401);
 
-    const huge = await streamHandler(postStream({ question: "x".repeat(26_000) }));
+    const huge = await streamHandler(postStream({ question: "x".repeat(200_000) }));
     expect(huge.status).toBe(413);
 
     mocks.consumeRateLimit.mockResolvedValueOnce({
