@@ -1,8 +1,10 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closeDbPools, getMigrationSql, loadLocalEnv } from "@db/client";
+import { closeDbPools, getAiReadonlySql, getErrorCode, getMigrationSql, getRuntimeSql, loadLocalEnv } from "@db/client";
 import { closeAccessSql } from "@/access";
-import { AskResponseDtoSchema, SAMPLE_ASK_QUESTIONS, SnapshotSummaryDtoSchema, SuppliersResponseDtoSchema } from "@/contracts";
+import { AskResponseDtoSchema, AskStreamEventSchema, SAMPLE_ASK_QUESTIONS, SnapshotSummaryDtoSchema, SuppliersResponseDtoSchema } from "@/contracts";
+import { executeSandboxedReadonlySql } from "@/inventory";
 import { POST as askPost } from "@/app/api/ask/route";
+import { POST as askStreamPost } from "@/app/api/ask/stream/route";
 import { POST as loginPost } from "@/app/api/auth/login/route";
 import { GET as snapshotGet } from "@/app/api/snapshot/route";
 import { GET as suppliersGet } from "@/app/api/suppliers/route";
@@ -193,7 +195,7 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
     }
   });
 
-  it("blocks prompt/SQL injection locally, enforces 10/min Postgres rate limit, and never logs raw question text", async () => {
+  it("blocks prompt/SQL injection locally, enforces 15/min Postgres rate limit, and never logs raw question text", async () => {
     const mig = getMigrationSql();
     await mig`DELETE FROM public.rate_buckets WHERE bucket_key = ${`ask:user:${userId}`}`;
 
@@ -208,13 +210,13 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
     const injDto = AskResponseDtoSchema.parse(await injRes.json());
     expect(injDto.status).toBe("unsupported");
 
-    // 9 more requests consume slots 2..10; 11th must return 429 with Retry-After.
-    for (let i = 2; i <= 10; i++) {
+    // 14 more requests consume slots 2..15; 16th must return 429 with Retry-After.
+    for (let i = 2; i <= 15; i++) {
       const ok = await askPost(
         new Request(`${ORIGIN}/api/ask`, {
           method: "POST",
           headers: { "content-type": "application/json", origin: ORIGIN, cookie },
-          body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0] }),
+          body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0], mode: "sample_pill" }),
         }),
       );
       expect(ok.status).toBe(200);
@@ -224,7 +226,7 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
       new Request(`${ORIGIN}/api/ask`, {
         method: "POST",
         headers: { "content-type": "application/json", origin: ORIGIN, cookie },
-        body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0] }),
+        body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0], mode: "sample_pill" }),
       }),
     );
     expect(limited.status).toBe(429);
@@ -236,5 +238,187 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
       WHERE meta::text ILIKE '%sentinel9482%' OR meta::text ILIKE '%DROP TABLE%'
     `;
     expect(leaked[0]?.cnt).toBe(0);
+  });
+
+  it("enforces auth, CSRF, SSE framing, and audit privacy on POST /api/ask/stream", async () => {
+    const mig = getMigrationSql();
+    await mig`DELETE FROM public.rate_buckets WHERE bucket_key = ${`ask:user:${userId}`}`;
+
+    const noOrigin = await askStreamPost(
+      new Request(`${ORIGIN}/api/ask/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie },
+        body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0] }),
+      }),
+    );
+    expect(noOrigin.status).toBe(403);
+
+    const anon = await askStreamPost(
+      new Request(`${ORIGIN}/api/ask/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: ORIGIN },
+        body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0] }),
+      }),
+    );
+    expect(anon.status).toBe(401);
+
+    const res = await askStreamPost(
+      new Request(`${ORIGIN}/api/ask/stream`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: ORIGIN, cookie },
+        body: JSON.stringify({ question: SAMPLE_ASK_QUESTIONS[0], mode: "sample_pill" }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/event-stream");
+    expect(res.headers.get("cache-control")).toContain("private, no-store");
+    const raw = await res.text();
+    const events = raw
+      .trim()
+      .split(/\n\n+/)
+      .map((frame) => AskStreamEventSchema.parse(JSON.parse(frame.replace(/^data:\s*/, ""))));
+    const done = events.find((e) => e.type === "done");
+    expect(done?.type).toBe("done");
+    if (done?.type === "done") {
+      expect(done.response.status).toBe("answered");
+      if (done.response.status === "answered") {
+        expect(done.response.totalMatchCount).toBe(snapshotStockoutCount);
+      }
+    }
+  });
+
+  it("isolates meridian_ai_reader: denies auth/audit tables with 42501, enforces per-tenant RLS, and caps LIMIT 50", async () => {
+    const aiSql = getAiReadonlySql();
+    expect(aiSql, "AI_READONLY_DATABASE_URL must be configured in local/CI integration runs").not.toBeNull();
+    if (!aiSql) return;
+
+    const mig = getMigrationSql();
+    const [tenantRow] = await mig<{ tenant_id: string }[]>`
+      SELECT tenant_id FROM public.users WHERE id = ${userId} LIMIT 1
+    `;
+    const tenantId = tenantRow?.tenant_id ?? "";
+    expect(tenantId.length).toBeGreaterThan(0);
+
+    const expect42501 = async (query: string) => {
+      let code: string | undefined;
+      try {
+        await aiSql.begin("isolation level repeatable read read only", async (tx) => {
+          await tx.unsafe(query);
+        });
+      } catch (err: unknown) {
+        code = getErrorCode(err);
+      }
+      expect(code, query).toBe("42501");
+    };
+
+    await expect42501("SELECT id FROM public.users LIMIT 1");
+    await expect42501("SELECT id FROM public.tenants LIMIT 1");
+    await expect42501("SELECT bucket_key FROM public.rate_buckets LIMIT 1");
+    await expect42501("SELECT id FROM public.audit_logs LIMIT 1");
+    await expect42501("SELECT filename FROM public.schema_migrations LIMIT 1");
+    await expect42501(
+      "SELECT public.revoke_user_sessions('00000000-0000-0000-0000-000000000000'::uuid, '00000000-0000-0000-0000-000000000000'::uuid)",
+    );
+
+    // RLS without app.tenant_id → 0 rows.
+    const unscopedCount = await aiSql.begin("isolation level repeatable read read only", async (tx) => {
+      const [row] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM public.products`;
+      return row?.n ?? -1;
+    });
+    expect(unscopedCount).toBe(0);
+
+    // RLS with a foreign tenant UUID → 0 rows.
+    const foreignCount = await aiSql.begin("isolation level repeatable read read only", async (tx) => {
+      await tx`SELECT set_config('app.tenant_id', '00000000-0000-4000-8000-000000000099', true)`;
+      const [row] = await tx<{ n: number }[]>`SELECT count(*)::int AS n FROM public.products`;
+      return row?.n ?? -1;
+    });
+    expect(foreignCount).toBe(0);
+
+    // Sandboxed executor: returns scoped rows, enforces LIMIT 50, rejects restricted SQL statically.
+    const top3 = await executeSandboxedReadonlySql(tenantId, "SELECT sku FROM products ORDER BY sku LIMIT 3", aiSql);
+    expect(top3.ok).toBe(true);
+    if (top3.ok) {
+      expect(top3.rowCount).toBe(3);
+      expect(top3.truncated).toBe(false);
+    }
+
+    const capped = await executeSandboxedReadonlySql(tenantId, "SELECT sku FROM products ORDER BY sku", aiSql);
+    expect(capped.ok).toBe(true);
+    if (capped.ok) {
+      expect(capped.rowCount).toBe(50);
+      expect(capped.truncated).toBe(true);
+    }
+
+    const blocked = await executeSandboxedReadonlySql(tenantId, "SELECT email, password_hash FROM users", aiSql);
+    expect(blocked.ok).toBe(false);
+
+    // SQL-executing built-in (ts_stat) is blocked statically so app.tenant_id cannot be mutated.
+    const tsStatBlocked = await executeSandboxedReadonlySql(
+      tenantId,
+      "SELECT * FROM ts_stat('SELECT set_config(''app.tenant_id'', ''00000000-0000-4000-8000-000000000099'', true)::text')",
+      aiSql,
+    );
+    expect(tsStatBlocked.ok).toBe(false);
+
+    // Misconfigured pool pointing at meridian_app MUST be rejected by current_user verification.
+    const wrongRole = await executeSandboxedReadonlySql(tenantId, "SELECT sku FROM products LIMIT 1", getRuntimeSql());
+    expect(wrongRole.ok).toBe(false);
+    if (!wrongRole.ok) expect(wrongRole.hint).toBe("misconfigured reader role");
+
+    // Pre-decode row byte cap (8 KB) rejects oversized concatenated rows before decoding.
+    const smallRow = await executeSandboxedReadonlySql(
+      tenantId,
+      "SELECT sku || ':' || name AS label FROM products ORDER BY sku LIMIT 1",
+      aiSql,
+    );
+    expect(smallRow.ok).toBe(true);
+    const hugeRow = await executeSandboxedReadonlySql(
+      tenantId,
+      "WITH a AS (SELECT '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' AS s), b AS (SELECT s||s||s||s||s||s||s||s AS s FROM a), c AS (SELECT s||s||s||s||s||s||s||s AS s FROM b) SELECT s||s||s||s AS big FROM c",
+      aiSql,
+    );
+    expect(hugeRow.ok).toBe(false);
+    if (!hugeRow.ok) expect(hugeRow.hint).toContain("8192 bytes");
+
+    // Real two-tenant RLS isolation probe through meridian_ai_reader (canary deleted in finally).
+    const otherSlug = `canary-rls-${Date.now()}`;
+    const [otherTenant] = await mig<{ id: string }[]>`
+      INSERT INTO public.tenants (slug, name) VALUES (${otherSlug}, 'Canary Tenant B') RETURNING id
+    `;
+    const otherTenantId = otherTenant?.id ?? "";
+    expect(otherTenantId.length).toBeGreaterThan(0);
+    try {
+      await mig`
+        INSERT INTO public.products (
+          tenant_id, sku, name, description, category, standard_cost_cents,
+          default_retail_net_price_cents, default_retail_variable_cost_cents,
+          default_dtc_net_price_cents, default_dtc_variable_cost_cents
+        ) VALUES (
+          ${otherTenantId}, 'SKU-TENANT-B-CANARY', 'Canary Item', 'Isolated row', 'kitchen_cookware',
+          1000, 2000, 100, 3000, 200
+        )
+      `;
+      const tenantASees = await executeSandboxedReadonlySql(
+        tenantId,
+        "SELECT sku FROM products WHERE sku = 'SKU-TENANT-B-CANARY'",
+        aiSql,
+      );
+      expect(tenantASees.ok).toBe(true);
+      if (tenantASees.ok) expect(tenantASees.rowCount).toBe(0);
+
+      const tenantBSees = await executeSandboxedReadonlySql(
+        otherTenantId,
+        "SELECT sku FROM products ORDER BY sku",
+        aiSql,
+      );
+      expect(tenantBSees.ok).toBe(true);
+      if (tenantBSees.ok) {
+        expect(tenantBSees.rowCount).toBe(1);
+        expect(tenantBSees.rows[0]?.sku).toBe("SKU-TENANT-B-CANARY");
+      }
+    } finally {
+      await mig`DELETE FROM public.tenants WHERE id = ${otherTenantId}`;
+    }
   });
 });

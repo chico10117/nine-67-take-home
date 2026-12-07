@@ -12,6 +12,7 @@ let runtimeSql: Sql | undefined;
 let migrationSql: Sql | undefined;
 let runtimeDb: ReturnType<typeof connectDrizzle> | undefined;
 let migrationDb: ReturnType<typeof connectDrizzle> | undefined;
+let aiReadonlySql: Sql | null | undefined;
 
 export function loadLocalEnv(): void {
   let contents: string;
@@ -83,9 +84,23 @@ export function getMigrationDb() {
   return migrationDb ??= connectDrizzle(getMigrationSql());
 }
 
+/**
+ * Optional pool for the grounded assistant's sandboxed `run_readonly_sql` tool, connected as
+ * `meridian_ai_reader` (SELECT-only + per-tenant RLS). Returns `null` when
+ * `AI_READONLY_DATABASE_URL` is unset/blank so the tool is simply not registered.
+ */
+export function getAiReadonlySql(): Sql | null {
+  if (aiReadonlySql !== undefined) return aiReadonlySql;
+  loadLocalEnv();
+  const url = process.env.AI_READONLY_DATABASE_URL?.trim() ?? "";
+  aiReadonlySql = url.length > 0 ? createSqlClient(url, { max: 3 }) : null;
+  return aiReadonlySql;
+}
+
 export async function closeDbPools(): Promise<void> {
-  const pools = [runtimeSql, migrationSql];
+  const pools = [runtimeSql, migrationSql, aiReadonlySql ?? undefined];
   runtimeSql = migrationSql = undefined;
+  aiReadonlySql = undefined;
   runtimeDb = migrationDb = undefined;
   await Promise.all(pools.map((pool) => pool?.end({ timeout: 5 })));
 }

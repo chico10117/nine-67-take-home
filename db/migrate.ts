@@ -47,6 +47,98 @@ async function configureRuntimeRole(tx: TransactionSql): Promise<void> {
   }
 }
 
+/**
+ * Creates/configures `meridian_ai_reader` for the grounded assistant's sandboxed SQL tool.
+ * Never a member of `meridian_app`; grants + per-tenant RLS live in `roles.sql`.
+ *
+ * PostgreSQL 17 restricts `ALTER ROLE ... NOSUPERUSER / NOBYPASSRLS / NOREPLICATION` for
+ * non-superuser managed roles (e.g. Supabase `postgres`). We inspect existing attributes first,
+ * fail hard if an existing `meridian_ai_reader` carries elevated flags, and only alter the
+ * non-superuser attributes that need adjustment.
+ */
+async function configureAiReaderRole(tx: TransactionSql): Promise<void> {
+  const [existing] = await tx<{
+    rolcanlogin: boolean;
+    rolsuper: boolean;
+    rolcreaterole: boolean;
+    rolcreatedb: boolean;
+    rolbypassrls: boolean;
+    rolinherit: boolean;
+    rolreplication: boolean;
+  }[]>`
+    SELECT rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolinherit, rolreplication
+    FROM pg_roles
+    WHERE rolname = 'meridian_ai_reader'
+  `;
+
+  if (existing) {
+    if (existing.rolsuper || existing.rolbypassrls || existing.rolreplication) {
+      throw new DbCommandError(
+        "Existing role meridian_ai_reader has elevated privileges (SUPERUSER/BYPASSRLS/REPLICATION). Drop or strip it before migrating.",
+      );
+    }
+    const alters: string[] = [];
+    if (!existing.rolcanlogin) alters.push("LOGIN");
+    if (existing.rolcreatedb) alters.push("NOCREATEDB");
+    if (existing.rolcreaterole) alters.push("NOCREATEROLE");
+    if (existing.rolinherit) alters.push("NOINHERIT");
+    if (alters.length > 0) {
+      try {
+        await tx.savepoint(async (sp) => {
+          await sp.unsafe(`ALTER ROLE meridian_ai_reader ${alters.join(" ")}`);
+        });
+      } catch (error) {
+        if (getErrorCode(error) !== "42501") throw error;
+        throw new DbCommandError(
+          `Existing role meridian_ai_reader requires (${alters.join(", ")}) and the migration role lacks permission to alter it.`,
+        );
+      }
+    }
+  } else {
+    try {
+      await tx.savepoint(async (sp) => {
+        // Non-superuser CREATE ROLE defaults to NOSUPERUSER, NOBYPASSRLS, NOREPLICATION on PG 16/17.
+        await sp.unsafe(
+          "CREATE ROLE meridian_ai_reader LOGIN NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT 10",
+        );
+      });
+    } catch (error) {
+      if (getErrorCode(error) !== "42501") throw error;
+      console.warn("The migration role cannot create meridian_ai_reader. The AI read-only SQL tool stays disabled.");
+      return;
+    }
+  }
+
+  // Defense in depth: default every session of this role to read-only with short timeouts.
+  // Kept in its own savepoint so restricted managed roles never roll back CREATE ROLE above.
+  try {
+    await tx.savepoint(async (sp) => {
+      await sp.unsafe("ALTER ROLE meridian_ai_reader SET default_transaction_read_only = on");
+      await sp.unsafe("ALTER ROLE meridian_ai_reader SET statement_timeout = '5s'");
+      await sp.unsafe("ALTER ROLE meridian_ai_reader SET idle_in_transaction_session_timeout = '10s'");
+    });
+  } catch (error) {
+    if (getErrorCode(error) !== "42501") throw error;
+    console.warn("The migration role cannot set session defaults on meridian_ai_reader; transaction guards still enforce read-only + timeouts.");
+  }
+
+  const password = process.env.AI_READONLY_DB_PASSWORD;
+  if (!password) return;
+
+  try {
+    await tx.savepoint(async (sp) => {
+      const [command] = await sp<{ statement: string }[]>`
+        SELECT format('ALTER ROLE meridian_ai_reader PASSWORD %L', ${scramVerifier(password)}::text) AS statement
+      `;
+      if (!command) throw new DbCommandError("Unable to prepare the AI reader role password update.");
+      await sp.unsafe(command.statement);
+    });
+  } catch (error) {
+    if (getErrorCode(error) !== "42501") throw error;
+    console.warn("The migration role cannot update the meridian_ai_reader password. Using its existing credentials.");
+  }
+}
+
 async function migrate(): Promise<void> {
   loadLocalEnv();
   const dir = new URL("./migrations/", import.meta.url);
@@ -75,6 +167,7 @@ async function migrate(): Promise<void> {
     }
 
     await configureRuntimeRole(tx);
+    await configureAiReaderRole(tx);
     await tx.unsafe(grants).simple();
     return appliedHere;
   });

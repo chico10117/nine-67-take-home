@@ -13,7 +13,9 @@
 import { z } from "zod";
 import {
   ApiErrorDtoSchema,
+  ASK_QUESTION_MAX_CHARS,
   AskResponseDtoSchema,
+  AskStreamEventSchema,
   CATEGORY_META,
   CATEGORY_CODES,
   DEFAULT_AS_OF_DATE,
@@ -24,7 +26,10 @@ import {
   SimulateResponseDtoSchema,
   SkuDetailDtoSchema,
   SuppliersResponseDtoSchema,
+  type AskHistoryMessage,
+  type AskMode,
   type AskResponseDto,
+  type AskStreamEvent,
   type CategoryCode,
   type InventoryListQuery,
   type InventoryListResponseDto,
@@ -109,6 +114,7 @@ interface RequestOptions {
   body?: unknown;
   /** Disable the automatic `/login` redirect (used by the sign-in form itself). */
   redirectOn401?: boolean;
+  signal?: AbortSignal;
 }
 
 async function request<S extends z.ZodTypeAny>(path: string, schema: S, options: RequestOptions = {}): Promise<z.infer<S>> {
@@ -121,8 +127,10 @@ async function request<S extends z.ZodTypeAny>(path: string, schema: S, options:
       cache: "no-store",
       headers: method === "POST" ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" },
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
-  } catch {
+  } catch (error: unknown) {
+    if (isAbortError(error) || options.signal?.aborted) throw error;
     throw new ApiError(0, "NETWORK_ERROR", "Network error — check your connection and retry.", null, null);
   }
 
@@ -200,8 +208,147 @@ export function getSuppliers(): Promise<SuppliersResponseDto> {
 
 // ─────────────────────────────── Ask the Data ───────────────────────────────
 
-export function askData(question: string): Promise<AskResponseDto> {
-  return request("/api/ask", AskResponseDtoSchema, { method: "POST", body: { question: question.trim().slice(0, 300) } });
+export interface AskOptions {
+  readonly history?: readonly AskHistoryMessage[];
+  readonly mode?: AskMode;
+  readonly signal?: AbortSignal;
+}
+
+export function askData(question: string, options: AskOptions = {}): Promise<AskResponseDto> {
+  const body: Record<string, unknown> = { question: question.trim().slice(0, ASK_QUESTION_MAX_CHARS) };
+  if (options.history && options.history.length > 0) body.history = options.history;
+  if (options.mode) body.mode = options.mode;
+  return request("/api/ask", AskResponseDtoSchema, { method: "POST", body, signal: options.signal });
+}
+
+export interface AskStreamOptions extends AskOptions {
+  readonly onEvent?: (event: AskStreamEvent) => void;
+  readonly signal?: AbortSignal;
+}
+
+function isAbortError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
+}
+
+/**
+ * Streams an Ask the Data response over SSE (`POST /api/ask/stream`).
+ * Re-throws `AbortError` untouched when cancelled by caller `signal`.
+ */
+export async function askDataStream(question: string, options: AskStreamOptions = {}): Promise<AskResponseDto> {
+  const body: Record<string, unknown> = { question: question.trim().slice(0, ASK_QUESTION_MAX_CHARS) };
+  if (options.history && options.history.length > 0) body.history = options.history;
+  if (options.mode) body.mode = options.mode;
+
+  let response: Response;
+  try {
+    response = await fetch("/api/ask/stream", {
+      method: "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Accept: "text/event-stream, application/json",
+      },
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (error: unknown) {
+    if (isAbortError(error) || options.signal?.aborted) throw error;
+    throw new ApiError(0, "NETWORK_ERROR", "Network error — check your connection and retry.", null, null);
+  }
+
+  const requestId = response.headers.get("x-request-id");
+
+  if (!response.ok) {
+    const payload = await readJson(response);
+    const parsed = ApiErrorDtoSchema.safeParse(payload);
+    const retryAfter =
+      parsed.success && parsed.data.retryAfterSeconds !== undefined
+        ? parsed.data.retryAfterSeconds
+        : parseRetryAfter(response.headers.get("retry-after"));
+    const error = new ApiError(
+      response.status,
+      parsed.success ? parsed.data.code : `HTTP_${response.status}`,
+      parsed.success ? parsed.data.error : `Request failed (HTTP ${response.status}).`,
+      parsed.success ? parsed.data.requestId : requestId,
+      retryAfter,
+    );
+    if (response.status === 401) redirectToLogin();
+    throw error;
+  }
+
+  const contentType = response.headers.get("content-type") ?? "";
+  if (contentType.includes("application/json") || !response.body) {
+    const payload = await readJson(response);
+    const parsed = AskResponseDtoSchema.safeParse(payload);
+    if (!parsed.success) {
+      throw new ApiError(response.status, "INVALID_RESPONSE", "The server returned an unexpected response. Please retry.", requestId, null);
+    }
+    options.onEvent?.({ type: "done", response: parsed.data });
+    return parsed.data;
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let finalResponse: AskResponseDto | null = null;
+  let streamError: ApiError | null = null;
+
+  const consumeFrame = (frame: string) => {
+    const data = frame
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("data:"))
+      .map((line) => line.slice(5).trimStart())
+      .join("\n");
+    if (data.length === 0 || data === "[DONE]") return;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(data) as unknown;
+    } catch {
+      return;
+    }
+    const parsed = AskStreamEventSchema.safeParse(raw);
+    if (!parsed.success) return;
+    const event = parsed.data;
+    options.onEvent?.(event);
+    if (event.type === "done") finalResponse = event.response;
+    if (event.type === "error") {
+      streamError = new ApiError(
+        event.code === "RATE_LIMITED" ? 429 : 500,
+        event.code ?? "STREAM_ERROR",
+        event.message,
+        requestId,
+        event.retryAfterSeconds ?? null,
+      );
+    }
+  };
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = /\r?\n\r?\n/.exec(buffer);
+      while (boundary) {
+        consumeFrame(buffer.slice(0, boundary.index));
+        buffer = buffer.slice(boundary.index + boundary[0].length);
+        boundary = /\r?\n\r?\n/.exec(buffer);
+      }
+    }
+    buffer += decoder.decode();
+    if (buffer.trim().length > 0) consumeFrame(buffer);
+  } catch (error: unknown) {
+    if (isAbortError(error) || options.signal?.aborted) throw error;
+    throw new ApiError(0, "NETWORK_ERROR", "The response stream was interrupted. Please retry.", requestId, null);
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (streamError) throw streamError;
+  if (!finalResponse) {
+    throw new ApiError(response.status, "INVALID_RESPONSE", "The assistant stream ended without a final answer. Please retry.", requestId, null);
+  }
+  return finalResponse;
 }
 
 // ─────────────────────────────── Auth ───────────────────────────────

@@ -2,6 +2,10 @@ import type { CategoryCode } from "@/contracts/constants";
 import type {
   ChannelEconomicsDto,
   InventoryListItemDto,
+  InventoryListQuery,
+  InventoryListResponseDto,
+  SimulateRequest,
+  SimulateResponseDto,
   ProductPlanningFacts,
   SkuDetailDto,
   SnapshotSummaryDto,
@@ -80,4 +84,26 @@ export interface AskDataPort {
     query: string,
     limit?: number,
   ): Promise<readonly SupplierCandidateHit[]>;
+  /** Optional exact filtered/sorted page with pre-pagination totals (grounded assistant `query_inventory`). */
+  listInventory?(tenantId: string, query: InventoryListQuery): Promise<InventoryListResponseDto>;
+  /** Optional read-only in-memory what-if (grounded assistant `simulate_sku`). */
+  simulateSkuByCode?(tenantId: string, sku: string, input: SimulateRequest): Promise<SimulateResponseDto | null>;
+  /**
+   * Optional sandboxed SQL as `meridian_ai_reader` (SELECT-only + per-tenant RLS).
+   * When absent, the `run_readonly_sql` tool is not registered.
+   */
+  runReadonlySql?(tenantId: string, sql: string): Promise<ReadonlySqlToolResult>;
 }
+
+/** Structural mirror of `SandboxedSqlResult` (this package never imports `src/inventory`). */
+export type ReadonlySqlToolResult =
+  | {
+      ok: true;
+      sql: string;
+      columns: string[];
+      rows: Array<Record<string, string | number | null>>;
+      rowCount: number;
+      truncated: boolean;
+      durationMs: number;
+    }
+  | { ok: false; sql: string | null; error: string; hint: string | null; durationMs: number };

@@ -104,12 +104,43 @@ export const ParsedAskIntentSchema = z
   });
 export type ParsedAskIntent = z.infer<typeof ParsedAskIntentSchema>;
 
+export const ASK_QUESTION_MAX_CHARS = 600;
+export const ASK_HISTORY_MAX_MESSAGES = 8;
+export const ASK_HISTORY_MESSAGE_MAX_CHARS = 1500;
+
+/** One prior turn of the browser-held thread (never persisted server-side). */
+export const AskHistoryMessageSchema = z
+  .object({
+    role: z.enum(["user", "assistant"]),
+    content: z.string().trim().min(1).max(ASK_HISTORY_MESSAGE_MAX_CHARS),
+  })
+  .strict();
+export type AskHistoryMessage = z.infer<typeof AskHistoryMessageSchema>;
+
+export const AskModeSchema = z.enum(["auto", "sample_pill"]);
+export type AskMode = z.infer<typeof AskModeSchema>;
+
 export const AskRequestSchema = z
   .object({
-    question: z.string().trim().min(3, "Ask a question in plain English").max(300),
+    question: z.string().trim().min(2, "Ask a question in plain English").max(ASK_QUESTION_MAX_CHARS),
+    history: z.array(AskHistoryMessageSchema).max(ASK_HISTORY_MAX_MESSAGES).optional(),
+    mode: AskModeSchema.optional(),
   })
   .strict();
 export type AskRequest = z.infer<typeof AskRequestSchema>;
+
+/** One server-side tool execution performed by the grounded assistant (shown in the UI trace). */
+export const AskToolTraceSchema = z
+  .object({
+    tool: z.string().min(1),
+    label: z.string().min(1),
+    summary: z.string().min(1),
+    rowCount: z.number().int().min(0).nullable().optional(),
+    sql: z.string().nullable().optional(),
+    durationMs: z.number().int().min(0).optional(),
+  })
+  .strict();
+export type AskToolTrace = z.infer<typeof AskToolTraceSchema>;
 
 export const AskColumnSchema = z
   .object({
@@ -172,6 +203,12 @@ export const AskResponseDtoSchema = z.discriminatedUnion("status", [
       columns: z.array(AskColumnSchema),
       rows: z.array(AskRowSchema),
       assumptions: z.array(z.string()),
+      /** True when the underlying source hit a hard row cap (e.g. SQL LIMIT 50) without computing an exact total. */
+      totalIsTruncated: z.boolean().optional(),
+      /** Grounded assistant prose (Markdown subset). Every number in it came from a tool result. */
+      narrative: z.string().optional(),
+      parserModel: z.string().nullable().optional(),
+      toolTrace: z.array(AskToolTraceSchema).optional(),
     })
     .strict(),
   z
@@ -198,6 +235,23 @@ export const AskResponseDtoSchema = z.discriminatedUnion("status", [
     .strict(),
 ]);
 export type AskResponseDto = z.infer<typeof AskResponseDtoSchema>;
+
+/** Typed Server-Sent Events emitted by `POST /api/ask/stream` (one JSON object per `data:` frame). */
+export const AskStreamEventSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("status"), label: z.string().min(1) }).strict(),
+  z.object({ type: z.literal("tool"), trace: AskToolTraceSchema }).strict(),
+  z.object({ type: z.literal("delta"), text: z.string() }).strict(),
+  z.object({ type: z.literal("done"), response: AskResponseDtoSchema }).strict(),
+  z
+    .object({
+      type: z.literal("error"),
+      message: z.string().min(1),
+      code: z.string().min(1).optional(),
+      retryAfterSeconds: z.number().int().min(1).optional(),
+    })
+    .strict(),
+]);
+export type AskStreamEvent = z.infer<typeof AskStreamEventSchema>;
 
 export const SAMPLE_ASK_QUESTIONS = [
   "Which products will run out in the next 30 days?",
