@@ -5,13 +5,21 @@ import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import type { InventoryListResponseDto, SnapshotSummaryDto } from "@/contracts";
 import type { SupplierOption } from "@/lib/data-source";
-import { formatCurrencyCents, formatDecimal, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
+import { formatCurrencyCents, formatDecimal, formatPercent } from "@/lib/format";
 import { AskPanel } from "./AskPanel";
 import { InventoryTable } from "./InventoryTable";
 import { SkuDetailDrawer } from "./SkuDetailDrawer";
 import { cx } from "./ui";
 
-export function MorningCockpit({ snapshot, initialList, suppliers }: { snapshot: SnapshotSummaryDto; initialList: InventoryListResponseDto; suppliers: readonly SupplierOption[] }) {
+export function MorningCockpit({
+  snapshot,
+  initialList,
+  suppliers,
+}: {
+  snapshot: SnapshotSummaryDto;
+  initialList: InventoryListResponseDto;
+  suppliers: readonly SupplierOption[];
+}) {
   const [openSku, setOpenSku] = useState<string | null>(null);
   const closeDrawer = useCallback(() => setOpenSku(null), []);
   const retail = snapshot.channels.find((c) => c.channel === "retail");
@@ -21,14 +29,13 @@ export function MorningCockpit({ snapshot, initialList, suppliers }: { snapshot:
     <div className="space-y-5">
       <header>
         <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-2">
-          <div>
-            <p className="eyebrow tabular-nums">{snapshot.companyName} · Morning of {formatShortDate(snapshot.asOfDate)} · Policy {snapshot.policyVersion}</p>
-            <h1 className="font-display mt-1 text-[30px] font-semibold leading-[1.1] text-ink md:text-[34px]">Morning Priority Briefing</h1>
-          </div>
-          <p className="tabular-nums max-w-[720px] text-[12.5px] leading-relaxed text-ink-2">
-            <strong className="text-ink">{formatCurrencyCents(snapshot.annualNetSalesCents, { compact: true })}</strong> annual net sales
-            {retail ? <> · Retailers {formatCurrencyCents(retail.netSalesCents, { compact: true })} ({formatPercent(retail.grossMarginPct)} GM)</> : null}
-            {dtc ? <> · Website DTC {formatCurrencyCents(dtc.netSalesCents, { compact: true })} ({formatPercent(dtc.grossMarginPct)} GM)</> : null}
+          <h1 className="font-display text-[30px] font-semibold leading-[1.1] text-ink md:text-[34px]">
+            Morning Priority Briefing
+          </h1>
+          <p className="tabular-nums text-[12.5px] leading-relaxed text-ink-2">
+            <strong className="text-ink">{formatCurrencyCents(snapshot.annualNetSalesCents, { compact: true })}</strong> annual sales
+            {retail ? <> · Retail {formatCurrencyCents(retail.netSalesCents, { compact: true })} ({formatPercent(retail.grossMarginPct)} GM)</> : null}
+            {dtc ? <> · DTC {formatCurrencyCents(dtc.netSalesCents, { compact: true })} ({formatPercent(dtc.grossMarginPct)} GM)</> : null}
             {" "}· {formatDecimal(snapshot.annualInventoryTurns)}× turns
           </p>
         </div>
@@ -38,37 +45,54 @@ export function MorningCockpit({ snapshot, initialList, suppliers }: { snapshot:
       <dl className="grid grid-cols-1 overflow-hidden rounded-[3px] border border-hairline bg-card sm:grid-cols-2 lg:grid-cols-5 [&>div]:border-hairline max-sm:[&>div+div]:border-t sm:max-lg:[&>div:nth-child(even)]:border-l sm:max-lg:[&>div:nth-child(n+3)]:border-t lg:[&>div+div]:border-l">
         <Kpi
           label="Needs action today"
-          value={<>{snapshot.actionableSkusCount}<span className="ml-1 text-[13px] font-normal text-ink-3">of {snapshot.totalSkus} SKUs</span></>}
+          value={
+            <>
+              {snapshot.actionableSkusCount}
+              <span className="ml-1 text-[13px] font-normal text-ink-3">of {snapshot.totalSkus}</span>
+            </>
+          }
           sub={
             <span className="flex flex-wrap gap-x-2">
-              <span className="text-critical">{snapshot.stockout30dCount} stockout</span>·<span className="text-warning">{snapshot.lateSupplierSkusCount} late</span>·<span className="text-excess">{snapshot.excessSkusCount} excess</span>
+              <span className="text-critical">{snapshot.stockout30dCount} stockout</span>·
+              <span className="text-warning">{snapshot.lateSupplierSkusCount} late</span>·
+              <span className="text-excess">{snapshot.excessSkusCount} excess</span>
             </span>
           }
         />
-        <Kpi label="30-day contribution exposure" value={<span className="text-critical">{formatCurrencyCents(snapshot.exposure30dCents, { compact: true })}</span>} sub="Potential 30d EBITDA sensitivity, retail + DTC" />
-        <Kpi label="Excess cash tied up" value={<span className="text-excess">{formatCurrencyCents(snapshot.excessCashCents, { compact: true })}</span>} sub="Working capital at standard cost above 90d+ policy" />
         <Kpi
-          label="Open overdue PO lines"
-          value={<>{snapshot.openOverduePoLinesCount}<span className="ml-1 text-[13px] font-normal text-ink-3">lines</span></>}
+          label="30d exposure"
+          value={<span className="text-critical">{formatCurrencyCents(snapshot.exposure30dCents, { compact: true })}</span>}
+          sub="Margin at risk"
+        />
+        <Kpi
+          label="Excess cash"
+          value={<span className="text-excess">{formatCurrencyCents(snapshot.excessCashCents, { compact: true })}</span>}
+          sub="Above 90d policy"
+        />
+        <Kpi
+          label="Overdue PO lines"
+          value={
+            <>
+              {snapshot.openOverduePoLinesCount}
+              <span className="ml-1 text-[13px] font-normal text-ink-3">lines</span>
+            </>
+          }
           sub={
             <Link href="/suppliers" className="inline-flex items-center gap-1 text-brand hover:underline hover:underline-offset-2">
               across {snapshot.overdueSupplierCount} suppliers <ArrowRight size={12} aria-hidden />
             </Link>
           }
         />
-        <Kpi label="Current inventory" value={formatCurrencyCents(snapshot.currentInventoryValueCents, { compact: true })} sub={`At std cost · avg ${formatDecimal(snapshot.inventoryDaysOnHand)} days on hand`} />
+        <Kpi
+          label="Current inventory"
+          value={formatCurrencyCents(snapshot.currentInventoryValueCents, { compact: true })}
+          sub={`Avg ${formatDecimal(snapshot.inventoryDaysOnHand)} DOH`}
+        />
       </dl>
-      <p className="-mt-3 text-[11px] text-ink-3">
-        Exposure and excess are different kinds of money and are never added together: exposure is margin at risk from unmet demand; excess is cash already spent on stock beyond policy.
-      </p>
 
       <AskPanel onOpenSku={setOpenSku} />
 
       <InventoryTable initial={initialList} snapshot={snapshot} suppliers={suppliers} onOpenSku={setOpenSku} activeSku={openSku} />
-
-      <p className="tabular-nums text-[11px] text-ink-3">
-        Snapshot {snapshot.snapshotId} · seed {snapshot.seed} · avg daily inventory {formatCurrencyCents(snapshot.avgDailyInventoryValueCents, { compact: true })} · trailing-year COGS {formatCurrencyCents(snapshot.annualStandardCogsCents, { compact: true })} · {formatUnits(snapshot.totalSuppliers)} suppliers
-      </p>
 
       {openSku ? <SkuDetailDrawer sku={openSku} onClose={closeDrawer} /> : null}
     </div>

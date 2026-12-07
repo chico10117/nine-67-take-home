@@ -330,6 +330,7 @@ describe("runGroundedAssistant — streaming Responses API loop", () => {
       expect(res.response.rows).toEqual([]);
       expect(res.response.toolTrace).toEqual([]);
       expect(res.response.narrative).toContain("Meridian Morning Inventory Assistant");
+      expect(res.response.headline).toBe("Hi — I am the Meridian Morning Inventory Assistant.");
     }
   });
 

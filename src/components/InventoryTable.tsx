@@ -141,13 +141,10 @@ export function InventoryTable({ initial, snapshot, suppliers, onOpenSku, active
     <section aria-labelledby="priority-heading" className="rounded-[3px] border border-hairline bg-card">
       <div className="border-b border-hairline px-4 pb-3 pt-4 lg:px-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="eyebrow">Ranked by priority score · all products</p>
-            <h2 id="priority-heading" className="font-display text-[19px] font-semibold leading-tight">Priority &amp; full catalog</h2>
-          </div>
+          <h2 id="priority-heading" className="font-display text-[19px] font-semibold leading-tight">Priority &amp; full catalog</h2>
           <div className="tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-3">
-            <span>Filtered 30d exposure <strong className="text-critical">{formatCurrencyCents(data.filteredExposure30dCents, { compact: true })}</strong></span>
-            <span>Filtered excess at cost <strong className="text-excess">{formatCurrencyCents(data.filteredExcessCashCents, { compact: true })}</strong></span>
+            <span>Exposure <strong className="text-critical">{formatCurrencyCents(data.filteredExposure30dCents, { compact: true })}</strong></span>
+            <span>Excess <strong className="text-excess">{formatCurrencyCents(data.filteredExcessCashCents, { compact: true })}</strong></span>
           </div>
         </div>
 

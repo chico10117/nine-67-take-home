@@ -120,7 +120,7 @@ export async function parseIntentWithOpenAI(args: ParseIntentArgs): Promise<Open
     model,
     instructions: fitted.instructions,
     input: fitted.input,
-    // gpt-6-luna counts reasoning tokens inside max_output_tokens. effort "none" keeps all 220 for JSON.
+    // Reasoning models count reasoning tokens inside max_output_tokens; effort "none" reserves all 220 for JSON.
     reasoning: { effort: "none" },
     max_output_tokens: OPENAI_MAX_OUTPUT_TOKENS,
     text: { format: { type: "json_object" } },

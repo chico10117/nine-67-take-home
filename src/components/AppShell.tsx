@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
 import { logout, SNAPSHOT_LABEL } from "@/lib/data-source";
+import { GlossaryFooter } from "./GlossaryFooter";
 import type { ShellUser } from "./shell-user";
 import { cx } from "./ui";
 
@@ -51,7 +52,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
   const isActive = (href: string) => (href === "/" ? pathname === "/" || pathname.startsWith("/skus") : pathname.startsWith(href));
 
   return (
-    <div className="min-h-screen">
+    <div className="flex min-h-screen flex-col">
       <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:bg-card focus:px-3 focus:py-2">
         Skip to content
       </a>
@@ -142,9 +143,10 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
           </div>
         ) : null}
       </header>
-      <main id="main" className="mx-auto max-w-[1440px] px-4 pb-16 pt-6 lg:px-8">
+      <main id="main" className="mx-auto w-full max-w-[1440px] flex-1 px-4 pb-12 pt-6 lg:px-8">
         {children}
       </main>
+      <GlossaryFooter />
     </div>
   );
 }

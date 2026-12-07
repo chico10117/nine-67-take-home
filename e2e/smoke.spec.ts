@@ -180,16 +180,16 @@ test("2 · sign-in rejects a bad password inline and lands on the reconciled coc
   await expect(page).toHaveURL(/\/$/);
 
   await expect(page.getByRole("link", { name: /Meridian Home Goods/ })).toBeVisible();
-  await expect(page.getByText(/Meridian Home Goods · Morning of Dec 7, 2026/)).toBeVisible();
-  await expect(page.getByText("of 200 SKUs", { exact: true })).toBeVisible();
-  const economics = page.locator("header p.tabular-nums").filter({ hasText: "annual net sales" });
+  await expect(page.getByRole("heading", { name: "Morning Priority Briefing" })).toBeVisible();
+  await expect(page.getByText("of 200", { exact: true })).toBeVisible();
+  const economics = page.locator("header p.tabular-nums").filter({ hasText: "annual sales" });
   await expect(economics).toContainText("$80.00M");
   await expect(economics).toContainText("35.0% GM");
   await expect(economics).toContainText("60.0% GM");
 
   // Exposure and excess are two separate KPI cards.
-  const exposure = page.locator("dl > div").filter({ hasText: "30-day contribution exposure" });
-  const excess = page.locator("dl > div").filter({ hasText: "Excess cash tied up" });
+  const exposure = page.locator("dl > div").filter({ hasText: "30d exposure" });
+  const excess = page.locator("dl > div").filter({ hasText: "Excess cash" });
   await expect(exposure).toHaveCount(1);
   await expect(excess).toHaveCount(1);
   await expect(exposure.locator("dd").first()).toHaveText(/^\$[\d.]+[kM]$/);
@@ -401,6 +401,24 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
   await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
   await expect(ask.getByText("No matching rows")).toHaveCount(0);
+
+  // Composer flips below the thread once a conversation is active.
+  const turnBox = await ask.getByTestId("ask-turn").first().boundingBox();
+  const inputBox = await input.boundingBox();
+  expect(turnBox && inputBox && inputBox.y > turnBox.y).toBe(true);
+
+  // Footer glossary starts collapsed and expands on click.
+  const glossaryBtn = page.getByRole("button", { name: /Glossary & acronyms/i });
+  await expect(glossaryBtn).toHaveAttribute("aria-expanded", "false");
+  await glossaryBtn.click();
+  await expect(glossaryBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#meridian-glossary")).toContainText("Stock Keeping Unit");
+  await expect(page.locator("#meridian-glossary")).toContainText("Direct-to-Consumer");
+  await expect(page.locator("#meridian-glossary")).toContainText("Supplier Code");
+  await page.locator("#meridian-glossary").scrollIntoViewIfNeeded();
+  await shot(page, "live-glossary-1440.png");
+  await glossaryBtn.click();
+  await expect(glossaryBtn).toHaveAttribute("aria-expanded", "false");
 });
 
 test("6m · Ask the Data focused check on mobile (1 ask)", async ({ page, baseURL }, info) => {
