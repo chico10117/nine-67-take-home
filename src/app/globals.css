@@ -75,7 +75,6 @@ body {
 :focus-visible {
   outline: 2px solid var(--accent-brand);
   outline-offset: 2px;
-  border-radius: 2px;
 }
 
 /* Calm skeleton shimmer (respects reduced motion) */
@@ -83,7 +82,7 @@ body {
   background: linear-gradient(90deg, #efede7 0%, #f6f5f1 50%, #efede7 100%);
   background-size: 200% 100%;
   animation: skeleton-sweep 1.4s ease-in-out infinite;
-  border-radius: 3px;
+  border-radius: 6px;
 }
 
 @keyframes skeleton-sweep {

@@ -80,7 +80,7 @@ export function BalanceForecastChart({ points, firstDeficitDay, simulated, simul
   return (
     <div>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <div role="tablist" aria-label="Projected balance view" id={tablistId} className="inline-flex rounded-[3px] border border-hairline bg-subtle p-0.5">
+        <div role="tablist" aria-label="Projected balance view" id={tablistId} className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5">
           {(["chart", "table"] as const).map((v) => (
             <button
               key={v}
@@ -88,7 +88,7 @@ export function BalanceForecastChart({ points, firstDeficitDay, simulated, simul
               role="tab"
               aria-selected={view === v}
               onClick={() => setView(v)}
-              className={cx("rounded-[2px] px-2.5 py-1 text-[12px] font-medium", view === v ? "bg-card text-ink shadow-[0_0_0_1px_var(--border-hairline)]" : "text-ink-3 hover:text-ink")}
+              className={cx("rounded-md px-2.5 py-1 text-[12px] font-medium", view === v ? "bg-card text-ink shadow-[0_0_0_1px_var(--border-hairline)]" : "text-ink-3 hover:text-ink")}
             >
               {v === "chart" ? "Chart" : "Daily table"}
             </button>
@@ -236,7 +236,7 @@ function Readout({ label, value, tone }: { label: string; value: string; tone?: 
 
 function DailyTable({ points, simulated }: { points: readonly DailyBalancePointDto[]; simulated: readonly DailyBalancePointDto[] | null }) {
   return (
-    <div className="max-h-[320px] overflow-auto rounded-[3px] border border-hairline" tabIndex={0} role="region" aria-label="Daily projected balance table">
+    <div className="max-h-[320px] overflow-auto rounded-lg border border-hairline" tabIndex={0} role="region" aria-label="Daily projected balance table">
       <table className="tabular-nums w-full min-w-[640px] text-[12px]">
         <caption className="sr-only">Daily projected balance with receipts and channel forecast</caption>
         <thead className="sticky top-0 bg-subtle text-[10.5px] uppercase tracking-[0.05em] text-ink-3">

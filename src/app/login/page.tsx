@@ -23,7 +23,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
 
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-10">
-      <div className="grid w-full max-w-[920px] overflow-hidden rounded-[3px] border border-hairline bg-card md:grid-cols-[1.1fr_1fr]">
+      <div className="grid w-full max-w-[920px] overflow-hidden rounded-2xl border border-hairline bg-card md:grid-cols-[1.1fr_1fr]">
         <section className="flex flex-col justify-between gap-10 border-b border-hairline bg-subtle/70 px-7 py-8 md:border-b-0 md:border-r md:px-10 md:py-12">
           <div>
             <div className="flex items-center gap-2.5">

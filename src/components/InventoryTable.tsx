@@ -163,7 +163,7 @@ export function InventoryTable({
   const end = Math.min(data.totalMatching, data.page * data.pageSize);
 
   return (
-    <section aria-labelledby="priority-heading" className="rounded-[3px] border border-hairline bg-card">
+    <section aria-labelledby="priority-heading" className="overflow-hidden rounded-xl border border-hairline bg-card">
       <div className="border-b border-hairline px-4 pb-3 pt-4 lg:px-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <h2 id="priority-heading" className="font-display text-[19px] font-semibold leading-tight">Priority &amp; full catalog</h2>
@@ -362,7 +362,7 @@ function StockGauge({ item }: { item: InventoryListItemDto }) {
 
   return (
     <div className="ml-auto mt-1 flex w-[88px] items-center" title={tooltip} aria-hidden>
-      <div className="relative h-[5px] w-full overflow-hidden rounded-[1.5px] bg-subtle">
+      <div className="relative h-[5px] w-full overflow-hidden rounded-full bg-subtle">
         {availPct > 0 ? (
           <div className={cx("absolute inset-y-0 left-0", barTone)} style={{ width: `${Math.max(3, availPct)}%` }} />
         ) : null}
@@ -528,7 +528,7 @@ function TableRowsSkeleton({ rows }: { rows: number }) {
 
 export function InventoryTableSkeleton({ rows = 8 }: { rows?: number }) {
   return (
-    <div className="rounded-[3px] border border-hairline bg-card" aria-busy="true" aria-label="Loading priority table">
+    <div className="overflow-hidden rounded-xl border border-hairline bg-card" aria-busy="true" aria-label="Loading priority table">
       <div className="space-y-3 border-b border-hairline p-4">
         <Skeleton className="h-3 w-40" />
         <Skeleton className="h-5 w-64" />

@@ -17,7 +17,7 @@ export default async function HomePage() {
   if (!snapshot) {
     return (
       <AppShell user={toShellUser(user)}>
-        <p role="alert" className="rounded-[3px] border border-hairline bg-card px-4 py-6 text-[14px] text-ink-2">
+        <p role="alert" className="rounded-xl border border-hairline bg-card px-4 py-6 text-[14px] text-ink-2">
           No current planning snapshot is available yet. Run the snapshot materializer and reload.
         </p>
       </AppShell>

@@ -98,7 +98,7 @@ function DetailHeader({ detail, headingLevel }: { detail: SkuDetailDto; headingL
         <p className="mt-1 max-w-3xl text-[13px] text-ink-2">{detail.description}</p>
       </div>
 
-      <div className={cx("rounded-[3px] border px-4 py-3", bannerTone)}>
+      <div className={cx("rounded-xl border px-4 py-3", bannerTone)}>
         <div className="flex flex-wrap items-center gap-2">
           <span className="eyebrow">Recommendation</span>
           <ActionPill action={s.recommendedAction} />
@@ -145,7 +145,7 @@ function ScoreBar({ detail }: { detail: SkuDetailDto }) {
     { key: "rop_trigger", label: "ROP r", value: b.ropComponent, color: "bg-rop" },
   ] as const;
   return (
-    <div className="rounded-[3px] border border-hairline bg-subtle/60 px-3 py-2.5">
+    <div className="rounded-lg border border-hairline bg-subtle/60 px-3 py-2.5">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <p className="text-[12px] text-ink-2">
           <span className="font-semibold text-ink">Priority score </span>
@@ -255,11 +255,11 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
   const exposureDelta = result ? result.simulatedExposure30dCents - result.baselineExposure30dCents : 0;
 
   return (
-    <div className="mb-4 rounded-[3px] border border-hairline bg-subtle/50 p-3">
+    <div className="mb-4 rounded-xl border border-hairline bg-subtle/50 p-3">
       <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
         <fieldset>
           <legend className="mb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">Shipping mode</legend>
-          <div className="inline-flex rounded-[3px] border border-hairline bg-card p-0.5">
+          <div className="inline-flex rounded-lg border border-hairline bg-card p-0.5">
             {(["standard", "expedite"] as const).map((m) => (
               <button
                 key={m}
@@ -268,7 +268,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
                 disabled={m === "expedite" && !expediteAvailable}
                 onClick={() => setMode(m)}
                 title={m === "expedite" ? expediteTitle : undefined}
-                className={cx("rounded-[2px] px-2.5 py-1 text-[12px] font-medium capitalize disabled:opacity-40", mode === m ? "bg-brand text-white" : "text-ink-2 hover:text-ink")}
+                className={cx("rounded-md px-2.5 py-1 text-[12px] font-medium capitalize disabled:opacity-40", mode === m ? "bg-brand text-white" : "text-ink-2 hover:text-ink")}
               >
                 {m}
               </button>
@@ -295,7 +295,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
             <span className="text-[12px] text-ink-3">days</span>
             <div className="flex gap-1">
               {[0, 7, 14].map((d) => (
-                <button key={d} type="button" onClick={() => setDelay(d)} aria-pressed={delay === d} className={cx("tabular-nums rounded-sm border px-1.5 py-0.5 text-[11px]", delay === d ? "border-brand bg-brand-soft text-brand" : "border-hairline bg-card text-ink-2")}>
+                <button key={d} type="button" onClick={() => setDelay(d)} aria-pressed={delay === d} className={cx("tabular-nums rounded-md border px-1.5 py-0.5 text-[11px]", delay === d ? "border-brand bg-brand-soft text-brand" : "border-hairline bg-card text-ink-2")}>
                   {d === 0 ? "0d" : `+${d}d`}
                 </button>
               ))}
@@ -406,7 +406,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
         <span className="text-[11px] italic text-ink-3">Read-only simulation — does not modify database.</span>
       </div>
       {scenarioWarning && !error ? (
-        <p role="status" data-testid="simulation-warning" className="mt-2 flex items-start gap-1.5 rounded-[3px] border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-[12px] text-ink-2">
+        <p role="status" data-testid="simulation-warning" className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-[12px] text-ink-2">
           <AlertTriangle size={13} aria-hidden className="mt-[2px] shrink-0 text-warning" />
           <span>{scenarioWarning}</span>
         </p>
@@ -440,7 +440,7 @@ function SupplierMatrix({ options, selectedId, comparisonHorizonDays }: { option
   ];
 
   return (
-    <div className="overflow-x-auto rounded-[3px] border border-hairline" role="region" aria-label="Supplier trade-off matrix" tabIndex={0}>
+    <div className="overflow-x-auto rounded-lg border border-hairline" role="region" aria-label="Supplier trade-off matrix" tabIndex={0}>
       <table className="tabular-nums w-full min-w-[560px] border-collapse text-[12px]">
         <caption className="sr-only">Side-by-side comparison of approved supplier options</caption>
         <thead>
@@ -591,7 +591,7 @@ export function PoTable({ lines, showSku = false }: { lines: readonly OpenPoLine
   const [open, setOpen] = useState<Record<string, boolean>>({});
   if (lines.length === 0) return <p className="text-[13px] text-ink-3">No open purchase order lines.</p>;
   return (
-    <div className="overflow-x-auto rounded-[3px] border border-hairline">
+    <div className="overflow-x-auto rounded-lg border border-hairline">
       <table className="tabular-nums w-full min-w-[820px] text-[12px]">
         <caption className="sr-only">Open purchase order lines with partial receipts</caption>
         <thead className="bg-subtle text-[10.5px] uppercase tracking-[0.05em] text-ink-3">
@@ -642,7 +642,7 @@ function PoRow({ po, showSku, expanded, onToggle }: { po: OpenPoLineDto; showSku
         <td className={cx("whitespace-nowrap px-2 py-1.5", po.isLate && "text-warning")}>{formatShortDate(po.originalPromiseDate)}</td>
         <td className="whitespace-nowrap px-2 py-1.5">
           {po.confirmedEtaDate ? formatShortDate(po.confirmedEtaDate) : po.isUncertainOverdue ? (
-            <span className="inline-flex items-center gap-1 rounded-sm border border-critical/25 bg-critical-soft px-1.5 py-px text-[10.5px] font-medium text-critical">
+            <span className="inline-flex items-center gap-1 rounded-md border border-critical/25 bg-critical-soft px-1.5 py-px text-[10.5px] font-medium text-critical">
               <AlertTriangle size={11} aria-hidden /> Unconfirmed — excluded from B(t)
             </span>
           ) : <span className="text-ink-3">—</span>}

@@ -76,7 +76,7 @@ function renderInline(text: string, onOpenSku: (sku: string) => void, keyPrefix:
             type="button"
             onClick={() => onOpenSku(inner)}
             aria-label={`Open SKU detail for ${inner}`}
-            className="inline rounded-[2px] bg-brand-soft px-1 py-0.5 font-mono text-[11.5px] font-semibold text-brand underline decoration-brand/35 underline-offset-2 hover:decoration-brand"
+            className="inline rounded-md bg-brand-soft px-1 py-0.5 font-mono text-[11.5px] font-semibold text-brand underline decoration-brand/35 underline-offset-2 hover:decoration-brand"
           >
             {inner}
           </button>,
@@ -86,14 +86,14 @@ function renderInline(text: string, onOpenSku: (sku: string) => void, keyPrefix:
           <Link
             key={`${keyPrefix}-cp-${idx++}`}
             href={`/suppliers?supplier=${encodeURIComponent(inner)}`}
-            className="inline rounded-[2px] bg-brand-soft px-1 py-0.5 font-mono text-[11.5px] font-semibold text-brand underline decoration-brand/35 underline-offset-2 hover:decoration-brand"
+            className="inline rounded-md bg-brand-soft px-1 py-0.5 font-mono text-[11.5px] font-semibold text-brand underline decoration-brand/35 underline-offset-2 hover:decoration-brand"
           >
             {inner}
           </Link>,
         );
       } else {
         out.push(
-          <code key={`${keyPrefix}-c-${idx++}`} className="rounded-[2px] border border-hairline/70 bg-subtle px-1 py-0.5 font-mono text-[11.5px] text-ink">
+          <code key={`${keyPrefix}-c-${idx++}`} className="rounded-md border border-hairline/70 bg-subtle px-1 py-0.5 font-mono text-[11.5px] text-ink">
             {token.slice(1, -1)}
           </code>,
         );

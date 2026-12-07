@@ -150,7 +150,7 @@ export function GlossaryFooter() {
             onClick={() => setOpen((prev) => !prev)}
             aria-expanded={open}
             aria-controls="meridian-glossary"
-            className="inline-flex items-center gap-2 rounded-[3px] py-1 text-left text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
+            className="inline-flex items-center gap-2 rounded-md py-1 text-left text-[12px] font-medium text-ink-2 transition-colors hover:text-ink"
           >
             {open ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
             <BookOpen size={13} aria-hidden className="text-ink-3" />
@@ -167,7 +167,7 @@ export function GlossaryFooter() {
         {open ? (
           <dl
             id="meridian-glossary"
-            className="mt-3 grid grid-cols-1 gap-px overflow-hidden rounded-[3px] border border-hairline bg-hairline sm:grid-cols-2 lg:grid-cols-3"
+            className="mt-3 grid grid-cols-1 gap-px overflow-hidden rounded-xl border border-hairline bg-hairline sm:grid-cols-2 lg:grid-cols-3"
           >
             {GLOSSARY_ENTRIES.map((entry) => (
               <div key={entry.term} className="bg-card px-3.5 py-2.5">

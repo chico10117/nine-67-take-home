@@ -59,19 +59,19 @@ export function SuppliersView({ data, initialSupplierCode }: { data: SuppliersRe
         <div className="rule-double mt-3" />
       </header>
 
-      <dl className="grid grid-cols-2 overflow-hidden rounded-[3px] border border-hairline bg-card lg:grid-cols-4 [&>div]:border-hairline max-lg:[&>div:nth-child(even)]:border-l max-lg:[&>div:nth-child(n+3)]:border-t lg:[&>div+div]:border-l">
+      <dl className="grid grid-cols-2 overflow-hidden rounded-xl border border-hairline bg-card lg:grid-cols-4 [&>div]:border-hairline max-lg:[&>div:nth-child(even)]:border-l max-lg:[&>div:nth-child(n+3)]:border-t lg:[&>div+div]:border-l">
         <Kpi label="Total suppliers" value={String(data.totalSuppliers)} sub="approved sources" />
         <Kpi label="With overdue POs" value={String(data.suppliersWithOverdue)} sub="past original promise" tone="warning" />
         <Kpi label="Open overdue lines" value={String(data.totalOverdueLines)} sub="remaining units > 0" tone="warning" />
         <Kpi label="Overdue 30d exposure" value={formatCurrencyCents(totalExposure, { compact: true })} sub={exposureSub} tone="critical" />
       </dl>
 
-      <section aria-labelledby="sup-table" className="rounded-[3px] border border-hairline bg-card">
+      <section aria-labelledby="sup-table" className="overflow-hidden rounded-xl border border-hairline bg-card">
         <div className="flex flex-wrap items-center gap-2 border-b border-hairline px-4 py-3 lg:px-5">
           <h2 id="sup-table" className="font-display mr-auto text-[18px] font-semibold">Ranked suppliers</h2>
-          <div role="group" aria-label="Supplier filter" className="inline-flex rounded-[3px] border border-hairline bg-subtle p-0.5">
+          <div role="group" aria-label="Supplier filter" className="inline-flex rounded-lg border border-hairline bg-subtle p-0.5">
             {[{ v: false, l: "All suppliers" }, { v: true, l: "Overdue only" }].map((o) => (
-              <button key={o.l} type="button" aria-pressed={onlyOverdue === o.v} onClick={() => setOnlyOverdue(o.v)} className={cx("rounded-[2px] px-2.5 py-1 text-[12px] font-medium", onlyOverdue === o.v ? "bg-card text-ink shadow-[0_0_0_1px_var(--border-hairline)]" : "text-ink-3 hover:text-ink")}>
+              <button key={o.l} type="button" aria-pressed={onlyOverdue === o.v} onClick={() => setOnlyOverdue(o.v)} className={cx("rounded-md px-2.5 py-1 text-[12px] font-medium", onlyOverdue === o.v ? "bg-card text-ink shadow-[0_0_0_1px_var(--border-hairline)]" : "text-ink-3 hover:text-ink")}>
                 {o.l}
               </button>
             ))}

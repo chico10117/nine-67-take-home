@@ -50,7 +50,7 @@ export function MorningCockpit({
         <div className="rule-double mt-3" />
       </header>
 
-      <dl className="grid grid-cols-1 overflow-hidden rounded-[3px] border border-hairline bg-card sm:grid-cols-2 lg:grid-cols-5 [&>div]:border-hairline max-sm:[&>div+div]:border-t sm:max-lg:[&>div:nth-child(even)]:border-l sm:max-lg:[&>div:nth-child(n+3)]:border-t lg:[&>div+div]:border-l">
+      <dl className="grid grid-cols-1 overflow-hidden rounded-xl border border-hairline bg-card sm:grid-cols-2 lg:grid-cols-5 [&>div]:border-hairline max-sm:[&>div+div]:border-t sm:max-lg:[&>div:nth-child(even)]:border-l sm:max-lg:[&>div:nth-child(n+3)]:border-t lg:[&>div+div]:border-l">
         <Kpi
           label="Needs action today"
           value={

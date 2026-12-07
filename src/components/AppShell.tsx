@@ -67,7 +67,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
               <span className="block truncate text-[11px] text-ink-3">Inventory Intelligence</span>
             </span>
           </Link>
-          <span className="tabular-nums hidden whitespace-nowrap rounded-sm border border-hairline bg-card px-2 py-0.5 text-[11px] text-ink-2 xl:inline-block">
+          <span className="tabular-nums hidden whitespace-nowrap rounded-full border border-hairline bg-card px-2.5 py-0.5 text-[11px] text-ink-2 xl:inline-block">
             {SNAPSHOT_LABEL}
           </span>
 
@@ -92,7 +92,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
               <div className="text-[12.5px] font-medium text-ink" title={user.email}>{user.displayName}</div>
               <div className="text-[10.5px] text-ink-3">{roleLabel}</div>
             </div>
-            <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-2.5 text-[12.5px] font-medium text-ink-2 hover:bg-subtle hover:text-ink disabled:opacity-60">
+            <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-card px-2.5 text-[12.5px] font-medium text-ink-2 hover:bg-subtle hover:text-ink disabled:opacity-60">
               <LogOut size={14} aria-hidden />
               {signingOut ? "Signing out…" : "Sign out"}
             </button>
@@ -100,7 +100,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
 
           <button
             type="button"
-            className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-hairline bg-card md:hidden"
+            className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-lg border border-hairline bg-card md:hidden"
             aria-expanded={menuOpen}
             aria-controls="mobile-nav"
             aria-label={menuOpen ? "Close menu" : "Open menu"}
@@ -125,7 +125,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
                 <div className="text-[13px] font-medium">{user.displayName}</div>
                 <div className="text-[11px] text-ink-3">{user.email} · {roleLabel}</div>
               </div>
-              <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline px-2.5 text-[13px] font-medium">
+              <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline px-2.5 text-[13px] font-medium">
                 <LogOut size={14} aria-hidden /> {signingOut ? "Signing out…" : "Sign out"}
               </button>
             </div>
@@ -138,7 +138,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
               <button type="button" onClick={handleSignOut} disabled={signingOut} className="font-medium underline underline-offset-2 disabled:opacity-60">
                 Retry
               </button>
-              <button type="button" onClick={() => setSignOutError(null)} aria-label="Dismiss sign-out error" className="inline-flex h-6 w-6 items-center justify-center rounded-[3px] hover:bg-critical/10">
+              <button type="button" onClick={() => setSignOutError(null)} aria-label="Dismiss sign-out error" className="inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-critical/10">
                 <X size={14} aria-hidden />
               </button>
             </div>

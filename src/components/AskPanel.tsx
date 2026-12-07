@@ -437,7 +437,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
   // Idle state: compact horizontal bar with composer on top.
   if (!hasThread) {
     return (
-      <section aria-labelledby="ask-heading" className="rounded-[3px] border border-hairline bg-card">
+      <section aria-labelledby="ask-heading" className="overflow-hidden rounded-xl border border-hairline bg-card">
         <div className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-start lg:gap-6 lg:px-5">
           <div className="shrink-0 pt-1 lg:w-[180px]">
             <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[19px] font-semibold leading-tight text-ink">
@@ -452,7 +452,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
 
   // Active thread state: answers flow above; composer moves naturally to the bottom.
   return (
-    <section ref={sectionRef} aria-labelledby="ask-heading" className="rounded-[3px] border border-hairline bg-card">
+    <section ref={sectionRef} aria-labelledby="ask-heading" className="overflow-hidden rounded-xl border border-hairline bg-card">
       <div className="flex items-center justify-between gap-2 border-b border-hairline bg-subtle/50 px-4 py-2.5 lg:px-5">
         <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[16px] font-semibold leading-tight text-ink">
           <Sparkles size={13} aria-hidden className="text-brand" /> Ask the Data
@@ -564,7 +564,7 @@ function StreamingTurnBody({
           {traces.map((trace, i) => (
             <li
               key={`${trace.tool}-${i}`}
-              className="inline-flex items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-2 py-0.5 text-[11px] text-ink-2"
+              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-0.5 text-[11px] text-ink-2"
             >
               <Database size={10} aria-hidden className="text-brand" />
               <span className="font-medium text-ink">{trace.label}</span>
@@ -611,7 +611,7 @@ function AskResult({
               key={c.code}
               type="button"
               onClick={() => onAsk(c.suggestedQuestion)}
-              className="inline-flex items-center gap-2 rounded-[3px] border border-hairline bg-card px-2.5 py-1.5 text-left text-[12.5px] hover:border-brand/50 hover:bg-brand-soft"
+              className="inline-flex items-center gap-2 rounded-lg border border-hairline bg-card px-2.5 py-1.5 text-left text-[12.5px] hover:border-brand/50 hover:bg-brand-soft"
             >
               <span className="font-mono text-[11.5px] font-semibold text-brand">{c.code}</span>
               <span className="text-ink-2">{c.label}</span>
@@ -685,7 +685,7 @@ function AskResult({
       {response.summaryMetrics.length > 0 ? (
         <dl
           className={cx(
-            "grid grid-cols-2 gap-px overflow-hidden rounded-[3px] border border-hairline bg-hairline",
+            "grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-hairline bg-hairline",
             response.summaryMetrics.length === 1
               ? "sm:grid-cols-1"
               : response.summaryMetrics.length === 2
@@ -739,7 +739,7 @@ function AskResult({
                 {traces.map((trace, i) => (
                   <li
                     key={`${trace.tool}-${i}`}
-                    className="rounded-[3px] border border-hairline bg-card px-2.5 py-2 text-[12px]"
+                    className="rounded-lg border border-hairline bg-card px-2.5 py-2 text-[12px]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -762,7 +762,7 @@ function AskResult({
                     </div>
                     <p className="mt-0.5 text-ink-2">{trace.summary}</p>
                     {trace.sql ? (
-                      <pre className="mt-1.5 overflow-x-auto rounded-[2px] border border-hairline bg-subtle/80 p-2 font-mono text-[11px] leading-snug text-ink">
+                      <pre className="mt-1.5 overflow-x-auto rounded-md border border-hairline bg-subtle/80 p-2 font-mono text-[11px] leading-snug text-ink">
                         <code>{trace.sql}</code>
                       </pre>
                     ) : null}
@@ -836,7 +836,7 @@ function AskTable({
 
   if (response.rows.length === 0) {
     return (
-      <p className="rounded-[3px] border border-dashed border-hairline px-3 py-4 text-center text-[13px] text-ink-3">
+      <p className="rounded-lg border border-dashed border-hairline px-3 py-4 text-center text-[13px] text-ink-3">
         No matching rows in the current snapshot.
       </p>
     );
@@ -862,7 +862,7 @@ function AskTable({
           </>
         )}
       </p>
-      <div className="overflow-x-auto rounded-[3px] border border-hairline bg-card">
+      <div className="overflow-x-auto rounded-lg border border-hairline bg-card">
         <table className="tabular-nums w-full min-w-[560px] text-[12.5px]">
           <caption className="sr-only">Underlying data rows for this answer</caption>
           <thead className="bg-subtle text-[10.5px] uppercase tracking-[0.05em] text-ink-3">

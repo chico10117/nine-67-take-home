@@ -141,7 +141,7 @@ export function MorningVisuals({
       {/* 1. 30-Day Stockout Runway */}
       <section
         aria-labelledby="runway-heading"
-        className="flex flex-col justify-between rounded-[3px] border border-hairline bg-card px-4 py-3 lg:col-span-7 lg:px-5"
+        className="flex flex-col justify-between rounded-xl border border-hairline bg-card px-4 py-3 lg:col-span-7 lg:px-5"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="runway-heading" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
@@ -314,7 +314,7 @@ export function MorningVisuals({
       {/* 2. Category Risk Split (independent scales — Exposure & Excess never summed) */}
       <section
         aria-labelledby="cat-risk-heading"
-        className="flex flex-col justify-between rounded-[3px] border border-hairline bg-card px-4 py-3 lg:col-span-5 lg:px-5"
+        className="flex flex-col justify-between rounded-xl border border-hairline bg-card px-4 py-3 lg:col-span-5 lg:px-5"
       >
         <div className="flex items-center justify-between gap-2">
           <h2 id="cat-risk-heading" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
@@ -331,10 +331,10 @@ export function MorningVisuals({
           ) : (
             <div className="flex items-center gap-3 text-[10.5px] text-ink-3">
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-[1px] bg-critical" aria-hidden /> Exposure
+                <span className="h-2 w-2 rounded-full bg-critical" aria-hidden /> Exposure
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-[1px] bg-[#8c6223]" aria-hidden /> Excess
+                <span className="h-2 w-2 rounded-full bg-[#8c6223]" aria-hidden /> Excess
               </span>
             </div>
           )}
@@ -353,7 +353,7 @@ export function MorningVisuals({
                   onClick={() => onSelectCategory(active ? "" : cat.code)}
                   title={`${cat.label} — Exposure ${formatCurrencyCents(cat.exposure30dCents, { compact: true })} (${cat.stockoutCount} SKUs) · Excess ${formatCurrencyCents(cat.excessCashCents, { compact: true })} (${cat.excessCount} SKUs)`}
                   className={cx(
-                    "grid w-full grid-cols-[96px_1fr_1px_1fr] items-center gap-2 rounded-[2px] px-1.5 py-[3px] text-left transition-colors",
+                    "grid w-full grid-cols-[96px_1fr_1px_1fr] items-center gap-2 rounded-md px-1.5 py-[3px] text-left transition-colors",
                     active
                       ? "bg-brand-soft ring-1 ring-brand/40"
                       : "hover:bg-subtle/80",
@@ -369,9 +369,9 @@ export function MorningVisuals({
                     <span className="tabular-nums w-[40px] shrink-0 text-right text-[10.5px] font-medium text-critical">
                       {cat.exposure30dCents > 0 ? formatCurrencyCents(cat.exposure30dCents, { compact: true }) : "—"}
                     </span>
-                    <div className="h-[7px] flex-1 overflow-hidden rounded-[1px] bg-subtle">
+                    <div className="h-[7px] flex-1 overflow-hidden rounded-full bg-subtle">
                       {expPct > 0 ? (
-                        <div className="h-full rounded-[1px] bg-critical/90" style={{ width: `${expPct}%` }} />
+                        <div className="h-full rounded-full bg-critical/90" style={{ width: `${expPct}%` }} />
                       ) : null}
                     </div>
                   </div>
@@ -380,9 +380,9 @@ export function MorningVisuals({
 
                   {/* Independent scale: Excess Cash */}
                   <div className="flex items-center gap-1.5">
-                    <div className="h-[7px] flex-1 overflow-hidden rounded-[1px] bg-subtle">
+                    <div className="h-[7px] flex-1 overflow-hidden rounded-full bg-subtle">
                       {excPct > 0 ? (
-                        <div className="h-full rounded-[1px] bg-[#8c6223]/85" style={{ width: `${excPct}%` }} />
+                        <div className="h-full rounded-full bg-[#8c6223]/85" style={{ width: `${excPct}%` }} />
                       ) : null}
                     </div>
                     <span className="tabular-nums w-[42px] shrink-0 text-right text-[10.5px] font-medium text-excess">
