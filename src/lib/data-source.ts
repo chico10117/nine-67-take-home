@@ -240,10 +240,18 @@ export async function login(input: LoginRequest): Promise<LoginResult> {
   }
 }
 
-/** Revokes the server session (bumps `session_version`). Never throws. */
-export async function logout(): Promise<void> {
+export type LogoutResult = { ok: true } | { ok: false; message: string };
+
+const LOGOUT_FAILED_MESSAGE = "Could not sign out. Please retry.";
+
+/**
+ * Revokes the server session (bumps `session_version`). Never throws.
+ * `401` counts as success — the session is already invalid server-side.
+ */
+export async function logout(): Promise<LogoutResult> {
+  let response: Response;
   try {
-    await fetch("/api/auth/logout", {
+    response = await fetch("/api/auth/logout", {
       method: "POST",
       credentials: "same-origin",
       cache: "no-store",
@@ -251,8 +259,15 @@ export async function logout(): Promise<void> {
       body: "{}",
     });
   } catch {
-    // Cookie is cleared server-side when reachable; the hard navigation below drops client state.
+    return { ok: false, message: LOGOUT_FAILED_MESSAGE };
   }
+  if (response.ok || response.status === 401) return { ok: true };
+  const parsed = ApiErrorDtoSchema.safeParse(await readJson(response));
+  if (response.status === 429 && parsed.success) {
+    const wait = parsed.data.retryAfterSeconds ?? parseRetryAfter(response.headers.get("retry-after")) ?? 60;
+    return { ok: false, message: `${LOGOUT_FAILED_MESSAGE} Try again in ${wait} second${wait === 1 ? "" : "s"}.` };
+  }
+  return { ok: false, message: LOGOUT_FAILED_MESSAGE };
 }
 
 export const SNAPSHOT_LABEL = `As of ${formatShortDate(DEFAULT_AS_OF_DATE)} · ${POLICY_VERSION}`;
