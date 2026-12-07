@@ -193,14 +193,21 @@ async function verify(): Promise<void> {
       `);
       if (!tenant) throw new DbCommandError("The demo tenant is missing. Run db:seed before db:verify.");
       tenantId = tenant.id;
-      await verifyFacts(tx, tenant.id, report);
+      const [activeSnap] = z.array(z.object({ as_of_date: z.string().date() })).parse(await tx`
+        SELECT as_of_date::text AS as_of_date
+        FROM planning_snapshots
+        WHERE tenant_id = ${tenant.id} AND is_current = true
+        LIMIT 1
+      `);
+      const asOfDate = activeSnap?.as_of_date;
+      await verifyFacts(tx, tenant.id, report, asOfDate);
       const [reviewer] = z.array(z.object({ valid: z.boolean() })).parse(await tx`
         SELECT is_active AND role = 'demo_operator'
           AND password_hash ~ '^scrypt[$]16384[$]8[$]1[$][a-f0-9]{32}[$][a-f0-9]{128}$' AS valid
         FROM users WHERE tenant_id = ${tenant.id} AND email = ${email}
       `);
       report("Active reviewer / scrypt format", reviewer?.valid ? "valid" : "missing or invalid", reviewer?.valid === true);
-      await verifyScenarios(tx, tenant.id, report);
+      await verifyScenarios(tx, tenant.id, report, asOfDate);
       const [hardening] = z.array(z.object({
         rls_missing: z.number().int(),
         view_invoker: z.boolean(),

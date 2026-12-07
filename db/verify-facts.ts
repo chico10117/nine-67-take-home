@@ -2,9 +2,10 @@ import { type TransactionSql } from "postgres";
 import { z } from "zod";
 import {
   CATEGORY_CODES, CATEGORY_META, DEFAULT_AS_OF_DATE, DEFAULT_POLICY, ECONOMICS_TARGETS,
-  HISTORY_DAYS, HISTORY_END_DATE, HISTORY_START_DATE, TOTAL_SKU_COUNT, TOTAL_SUPPLIER_COUNT,
+  HISTORY_DAYS, TOTAL_SKU_COUNT, TOTAL_SUPPLIER_COUNT,
 } from "../src/contracts/constants";
 import { CategoryCodeSchema, ChannelSchema, IsoDateSchema } from "../src/contracts/inventory";
+import { addDaysIso, daysBetween } from "../src/lib/format";
 
 export type Report = (check: string, actual: string, passed: boolean) => void;
 
@@ -16,7 +17,15 @@ const count = z.number().int().nonnegative();
 const cents = z.coerce.number().int().safe().nonnegative();
 const within = (value: number, target: number, tolerance: number) => Math.abs(value - target) <= tolerance;
 
-export async function verifyFacts(tx: TransactionSql, tenantId: string, report: Report) {
+export async function verifyFacts(
+  tx: TransactionSql,
+  tenantId: string,
+  report: Report,
+  asOfDate: string = DEFAULT_AS_OF_DATE,
+) {
+  const historyStart = addDaysIso(asOfDate, -HISTORY_DAYS);
+  const historyEnd = addDaysIso(asOfDate, -1);
+  const shiftDays = daysBetween(DEFAULT_AS_OF_DATE, asOfDate);
   const categories = z.array(z.object({ category: CategoryCodeSchema, skus: count })).parse(await tx`
     SELECT category, count(*)::int AS skus
     FROM products WHERE tenant_id = ${tenantId} AND is_active GROUP BY category
@@ -69,7 +78,7 @@ export async function verifyFacts(tx: TransactionSql, tenantId: string, report: 
            )::int AS economics_errors,
            count(*) FILTER (WHERE shipped_units < requested_units)::int AS short_days,
            count(*) FILTER (WHERE channel = 'retail' AND requested_units > 0
-             AND extract(isodow FROM sale_date) IN (6, 7))::int AS weekend_wholesale,
+             AND extract(isodow FROM sale_date - ${shiftDays}::int) IN (6, 7))::int AS weekend_wholesale,
            count(*) FILTER (WHERE requested_units > 0)::int AS active_days
     FROM daily_sales_channel s
     JOIN products p ON (p.tenant_id, p.id) = (s.tenant_id, s.product_id)
@@ -90,8 +99,8 @@ export async function verifyFacts(tx: TransactionSql, tenantId: string, report: 
     inventory?.rows === expectedRows && sales.length === 2 && sales.every((row) => row.rows === expectedRows)
     && coverage?.inactive_facts === 0);
   report("Historical date range", `${inventory?.first ?? "missing"} to ${inventory?.last ?? "missing"}`,
-    inventory?.first === HISTORY_START_DATE && inventory?.last === HISTORY_END_DATE
-      && sales.length === 2 && sales.every((row) => row.first === HISTORY_START_DATE && row.last === HISTORY_END_DATE));
+    inventory?.first === historyStart && inventory?.last === historyEnd
+      && sales.length === 2 && sales.every((row) => row.first === historyStart && row.last === historyEnd));
   const channels = [
     { label: "Retail", row: sales.find((row) => row.channel === "retail"), target: ECONOMICS_TARGETS.retailNetSalesCents,
       margin: ECONOMICS_TARGETS.retailGrossMargin },
@@ -167,11 +176,11 @@ export async function verifyFacts(tx: TransactionSql, tenantId: string, report: 
       FROM purchase_order_lines l
       JOIN purchase_orders o ON (o.tenant_id, o.id) = (l.tenant_id, l.purchase_order_id)
       WHERE l.tenant_id = ${tenantId} AND l.status = 'received'
-        AND l.completed_date BETWEEN ${HISTORY_START_DATE}::date AND ${HISTORY_END_DATE}::date
+        AND l.completed_date BETWEEN ${historyStart}::date AND ${historyEnd}::date
     ), supplier_history AS (
       SELECT supplier_id FROM completed GROUP BY supplier_id
       HAVING count(*) FILTER (WHERE original_promise_date BETWEEN
-               ${DEFAULT_AS_OF_DATE}::date - ${DEFAULT_POLICY.otdWindowDays}::int AND ${HISTORY_END_DATE}::date) >= 8
+               ${asOfDate}::date - ${DEFAULT_POLICY.otdWindowDays}::int AND ${historyEnd}::date) >= 8
         AND min(lead_days) >= 1 AND stddev_samp(lead_days) > 0
     ), pair_history AS (
       SELECT supplier_id, product_id, count(*) AS completed_lines

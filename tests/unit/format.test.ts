@@ -6,6 +6,7 @@ import {
   formatDos,
   formatOtd,
   formatShortDate,
+  todayBusinessIso,
 } from "@/lib/format";
 
 describe("format helpers", () => {
@@ -33,6 +34,15 @@ describe("format helpers", () => {
     expect(formatShortDate("2026-12-07")).toBe("Dec 7, 2026");
     expect(formatShortDate("2026-01-01")).toBe("Jan 1, 2026");
     expect(formatShortDate(null)).toBe("—");
+  });
+
+  it("computes the business calendar ISO date in the requested timezone", () => {
+    // 2026-12-08T03:30:00Z is still 2026-12-07 22:30 EST in America/New_York.
+    const lateEst = new Date("2026-12-08T03:30:00Z");
+    expect(todayBusinessIso("America/New_York", lateEst)).toBe("2026-12-07");
+    expect(todayBusinessIso("UTC", lateEst)).toBe("2026-12-08");
+    // 2026-12-08T05:05:00Z is 2026-12-08 00:05 EST in America/New_York.
+    expect(todayBusinessIso("America/New_York", new Date("2026-12-08T05:05:00Z"))).toBe("2026-12-08");
   });
 
   it("formats DOS null sentinel, OTD sample sizes, and currency cents", () => {

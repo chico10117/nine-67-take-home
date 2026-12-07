@@ -112,12 +112,28 @@ export function daysBetween(a: string, b: string): number {
   return Math.round((Date.UTC(pb.y, pb.m - 1, pb.d) - Date.UTC(pa.y, pa.m - 1, pa.d)) / 86_400_000);
 }
 
-/** Add whole days to an ISO date (UTC) — used only for fixture-mode chart labelling. */
+/** Add whole days to an ISO date (UTC) — pure calendar math, never shifted by local timezone. */
 export function addDaysIso(isoDate: string, days: number): string {
   const p = parseIsoDate(isoDate);
   if (!p) return isoDate;
   const dt = new Date(Date.UTC(p.y, p.m - 1, p.d + days));
   return dt.toISOString().slice(0, 10);
+}
+
+/** Current calendar date (`YYYY-MM-DD`) in the business timezone (defaults to US Eastern). */
+export function todayBusinessIso(timeZone = "America/New_York", now: Date = new Date()): string {
+  try {
+    const formatted = new Intl.DateTimeFormat("en-CA", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(now);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(formatted)) return formatted;
+  } catch {
+    // Fall back to UTC ISO date if the runtime lacks timezone data.
+  }
+  return now.toISOString().slice(0, 10);
 }
 
 const CSV_FORMULA_TRIGGERS = ["=", "+", "-", "@", "\t", "\r"] as const;

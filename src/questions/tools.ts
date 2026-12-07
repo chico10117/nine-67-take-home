@@ -1297,7 +1297,7 @@ async function allocateBudgetTool(args: unknown, ctx: ToolContext): Promise<Tool
 // ─────────────────────────────── 10. explain_policy ───────────────────────────────
 
 const POLICY_TOPICS = {
-  overview: `Policy ${POLICY_VERSION} is a lean pull policy evaluated identically for all 200 SKUs on the frozen snapshot morning (Dec 7, 2026 = day 1). Forecast per channel → projected balance B(t) → first deficit day, 30-day contribution exposure, excess cash, late POs → priority score 0–100 → recommended action (reorder, confirm_or_expedite_po, hold, stop_buying) with supplier/mode trade-offs.`,
+  overview: `Policy ${POLICY_VERSION} is a lean pull policy evaluated identically for all 200 SKUs on the current morning snapshot (day 1 = snapshot as_of_date). Forecast per channel → projected balance B(t) → first deficit day, 30-day contribution exposure, excess cash, late POs → priority score 0–100 → recommended action (reorder, confirm_or_expedite_po, hold, stop_buying) with supplier/mode trade-offs.`,
   exposure_vs_excess: "30-day contribution exposure = expected unmet units over days 1–30 × channel unit contribution margin: a potential EBITDA sensitivity, not a guaranteed loss. Excess cash = units above max(90, ceil(primary lead)+7) days of demand plus safety stock, valued at standard cost: working capital tied up. They measure different things (margin at risk vs. cash parked in stock) on different SKUs, so they are never added together. Cancellable open inbound is reported separately at PO cost.",
   forecasting: "Per SKU × channel. DTC: weekday seasonality from 26 weeks (shrunk toward the mean, clamped 0.35–2.5) and weighted velocity 0.50/0.30/0.20 over days 1–7, 8–28, 29–56. Retail: no weekday seasonality (lumpy POs); weighted 0.15/0.45/0.40 when ≥8 active PO days in 56, else a flat 56-day mean. A support-gated trend (both 28-day windows ≥10 units and ≥4 active days) is clipped to ±0.5%/day and capped at 28 days.",
   safety_stock_rop: "Lead time L and σL come from completed PO lines (SKU×supplier if ≥8 lines, else supplier-pooled, else quoted with σL = 15% of L). Safety stock SS(h) = ceil(1.645 × sqrt(h·σd² + avg_d²·σL²)) for 95% cycle service. ROP = ceil(D(ceil(L_primary)) + SS). Inventory position = available + firm inbound; a pull triggers when position ≤ ROP (and ROP > 0). DOS = available ÷ (D(28)/28).",
@@ -1311,12 +1311,16 @@ const ExplainPolicyArgs = z.object({
   topic: z.enum(Object.keys(POLICY_TOPICS) as [keyof typeof POLICY_TOPICS, ...Array<keyof typeof POLICY_TOPICS>]).default("overview"),
 });
 
-async function explainPolicyTool(args: unknown): Promise<ToolOutcome> {
+async function explainPolicyTool(args: unknown, ctx: ToolContext): Promise<ToolOutcome> {
   const parsed = ExplainPolicyArgs.safeParse(dropNulls(args));
   if (!parsed.success) return invalidArgs(parsed.error);
   const topic = parsed.data.topic;
+  const definition =
+    topic === "overview"
+      ? `Policy ${POLICY_VERSION} is a lean pull policy evaluated identically for all 200 SKUs on the current morning snapshot (${formatShortDate(ctx.snapshot.asOfDate)} = day 1). Forecast per channel → projected balance B(t) → first deficit day, 30-day contribution exposure, excess cash, late POs → priority score 0–100 → recommended action (reorder, confirm_or_expedite_po, hold, stop_buying) with supplier/mode trade-offs.`
+      : POLICY_TOPICS[topic];
   return {
-    output: { policyVersion: POLICY_VERSION, topic, definition: POLICY_TOPICS[topic] },
+    output: { policyVersion: POLICY_VERSION, asOfDate: ctx.snapshot.asOfDate, topic, definition },
     summary: `Policy ${POLICY_VERSION}: ${topic.replace(/_/g, " ")}`,
     rowCount: null,
   };
@@ -1329,7 +1333,7 @@ export const READONLY_SQL_SCHEMA_DOC = [
   "products(id, sku, name, description, category, standard_cost_cents, default_retail_net_price_cents, default_dtc_net_price_cents, reserved_units, is_pinned_scenario, is_active)",
   "suppliers(id, supplier_code, name, country, payment_terms, reliability_tier)",
   "product_suppliers(product_id, supplier_id, is_primary, quoted_standard_lead_days, standard_freight_cents, expedite_available, quoted_expedite_lead_days, expedite_freight_cents, moq_units, pack_size_units, price_tiers jsonb)",
-  "daily_sales_channel(product_id, sale_date, channel 'retail'|'dtc', requested_units, shipped_units, net_revenue_cents, standard_cogs_cents, variable_cost_cents) — 2025-12-07..2026-12-06; unmet = requested_units - shipped_units",
+  "daily_sales_channel(product_id, sale_date, channel 'retail'|'dtc', requested_units, shipped_units, net_revenue_cents, standard_cogs_cents, variable_cost_cents) — trailing 365 days ending at as_of_date - 1; unmet = requested_units - shipped_units",
   "daily_inventory(product_id, inv_date, opening_units, receipt_units, shipment_units, adjustment_units, closing_units)",
   "purchase_orders(id, po_number, supplier_id, order_date, status)",
   "purchase_order_lines(id, purchase_order_id, line_number, product_id, ordered_units, received_units, unit_cost_cents, original_promise_date, confirmed_eta_date, completed_date, is_cancellable, status 'open'|'partial'|'received'|...)",
@@ -1586,7 +1590,7 @@ const TYPED_TOOLS: readonly ToolSpec[] = [
       required: ["topic"],
       additionalProperties: false,
     },
-    execute: (args) => explainPolicyTool(args),
+    execute: explainPolicyTool,
   },
 ];
 

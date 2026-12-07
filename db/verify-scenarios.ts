@@ -1,13 +1,13 @@
 import { type TransactionSql } from "postgres";
 import { z } from "zod";
-import { DEFAULT_AS_OF_DATE, DEFAULT_POLICY as policy, HISTORY_END_DATE, PINNED_SKUS } from "../src/contracts/constants";
+import { DEFAULT_AS_OF_DATE, DEFAULT_POLICY as policy, PINNED_SKUS } from "../src/contracts/constants";
 import { IsoDateSchema, PriceTierSchema } from "../src/contracts/inventory";
+import { addDaysIso } from "../src/lib/format";
 import { type Report, usd } from "./verify-facts";
 
 const dtcHistoryDays = policy.dtcSeasonalityWeeks * 7;
 const residualDays = 56;
 const auditHistoryDays = dtcHistoryDays + residualDays;
-const weekdayAtEnd = new Date(HISTORY_END_DATE).getUTCDay();
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
 const mean = (values: number[]) => sum(values) / values.length;
 const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
@@ -19,7 +19,7 @@ interface ForecastHistory {
 }
 
 // Independent policy calculation for auditing scenarios before T5 materializes the snapshot.
-function forecast(history: ForecastHistory, end: number, horizon: number): number[] {
+function forecast(history: ForecastHistory, end: number, horizon: number, weekdayAtEnd: number): number[] {
   const weekday = (index: number) => (weekdayAtEnd + index - history.retail.length + 1 + 7 * auditHistoryDays) % 7;
   const dtcSample = history.dtc.slice(end - dtcHistoryDays, end);
   const overall = mean(dtcSample);
@@ -84,14 +84,14 @@ const scenarioSchema = z.object({
 });
 type Scenario = z.infer<typeof scenarioSchema>;
 
-function evaluateScenario(sku: Scenario) {
+function evaluateScenario(sku: Scenario, asOfDate: string, weekdayAtEnd: number) {
   const primary = sku.sources.find((source) => source.primary) ?? sku.sources[0]!;
   const leadDays = Math.ceil(primary.lead);
   const horizon = Math.max(policy.excessMinHorizonDays, leadDays + policy.reviewPeriodDays);
-  const pooled = forecast(sku, auditHistoryDays, horizon);
+  const pooled = forecast(sku, auditHistoryDays, horizon, weekdayAtEnd);
   const residuals = Array.from({ length: residualDays }, (_, day) => {
     const index = auditHistoryDays - residualDays + day;
-    const priorForecast = forecast(sku, index, 1)[0]!;
+    const priorForecast = forecast(sku, index, 1, weekdayAtEnd)[0]!;
     return sku.retail[index]! + sku.dtc[index]! - priorForecast;
   });
   const residualMean = mean(residuals);
@@ -104,12 +104,12 @@ function evaluateScenario(sku: Scenario) {
   const expectedDemand = sum(pooled);
   const excessValue = Math.max(0, Math.floor(sku.available - expectedDemand - safety)) * sku.standard_cost;
   const dos = sku.available / mean(pooled.slice(0, 28));
-  const late = sku.inbound.filter((line) => line.promise < DEFAULT_AS_OF_DATE);
+  const late = sku.inbound.filter((line) => line.promise < asOfDate);
   const uncertainUnits = sum(late.filter((line) => line.eta === null).map((line) => line.ordered - line.received));
   const firm = sku.inbound.flatMap((line) => {
     const date = line.eta ?? line.promise;
-    if (date < DEFAULT_AS_OF_DATE) return [];
-    return [{ day: (Date.parse(date) - Date.parse(DEFAULT_AS_OF_DATE)) / 86_400_000 + 1, units: line.ordered - line.received }];
+    if (date < asOfDate) return [];
+    return [{ day: (Date.parse(date) - Date.parse(asOfDate)) / 86_400_000 + 1, units: line.ordered - line.received }];
   });
   const position = sku.available + sum(firm.map((line) => line.units));
   let balance = sku.available;
@@ -130,7 +130,14 @@ function evaluateScenario(sku: Scenario) {
   };
 }
 
-export async function verifyScenarios(tx: TransactionSql, tenantId: string, report: Report) {
+export async function verifyScenarios(
+  tx: TransactionSql,
+  tenantId: string,
+  report: Report,
+  asOfDate: string = DEFAULT_AS_OF_DATE,
+) {
+  const historyEnd = addDaysIso(asOfDate, -1);
+  const weekdayAtEnd = new Date(historyEnd).getUTCDay();
   const scenarios = z.array(scenarioSchema).parse(await tx`
     WITH order_history AS (
       SELECT o.supplier_id, l.product_id, l.completed_date - o.order_date AS days
@@ -171,9 +178,9 @@ export async function verifyScenarios(tx: TransactionSql, tenantId: string, repo
         sum(net_revenue_cents - standard_cogs_cents - variable_cost_cents) FILTER (WHERE channel = 'retail') AS retail_contribution,
         sum(net_revenue_cents - standard_cogs_cents - variable_cost_cents) FILTER (WHERE channel = 'dtc') AS dtc_contribution,
         array_agg(requested_units ORDER BY sale_date) FILTER (WHERE channel = 'retail'
-          AND sale_date > ${HISTORY_END_DATE}::date - ${auditHistoryDays}::int) AS retail,
+          AND sale_date > ${historyEnd}::date - ${auditHistoryDays}::int) AS retail,
         array_agg(requested_units ORDER BY sale_date) FILTER (WHERE channel = 'dtc'
-          AND sale_date > ${HISTORY_END_DATE}::date - ${auditHistoryDays}::int) AS dtc
+          AND sale_date > ${historyEnd}::date - ${auditHistoryDays}::int) AS dtc
       FROM daily_sales_channel WHERE tenant_id = ${tenantId} GROUP BY product_id
     )
     SELECT p.sku, p.is_pinned_scenario AS pinned, greatest(0, i.closing_units - p.reserved_units) AS available,
@@ -184,8 +191,8 @@ export async function verifyScenarios(tx: TransactionSql, tenantId: string, repo
     JOIN demand d ON d.product_id = p.id
     LEFT JOIN sources s ON s.product_id = p.id
     LEFT JOIN inbound o ON o.product_id = p.id
-    WHERE p.tenant_id = ${tenantId} AND p.is_active AND i.inv_date = ${HISTORY_END_DATE}
-  `).map(evaluateScenario);
+    WHERE p.tenant_id = ${tenantId} AND p.is_active AND i.inv_date = ${historyEnd}
+  `).map((sku) => evaluateScenario(sku, asOfDate, weekdayAtEnd));
 
   const pinned = new Map(scenarios.filter((sku) => sku.pinned).map((sku) => [sku.sku, sku]));
   report("Pinned SKUs", String(pinned.size), pinned.size === Object.keys(PINNED_SKUS).length);
@@ -211,7 +218,7 @@ export async function verifyScenarios(tx: TransactionSql, tenantId: string, repo
     !!excess && excess.excessValue > 10_000_000 && cancellable);
 
   const late = pinned.get(PINNED_SKUS.latePartialPo)?.late.find((line) => line.status === "partial" &&
-    line.received > 0 && line.received < line.ordered && line.hasReceipt && line.eta !== null && line.eta >= DEFAULT_AS_OF_DATE);
+    line.received > 0 && line.received < line.ordered && line.hasReceipt && line.eta !== null && line.eta >= asOfDate);
   report(PINNED_SKUS.latePartialPo, late ? `${late.received}/${late.ordered} received / ETA ${late.eta}` : "missing or invalid", !!late);
 
   const trade = pinned.get(PINNED_SKUS.moqTradeoff);

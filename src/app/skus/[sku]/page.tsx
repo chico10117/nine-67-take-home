@@ -41,7 +41,7 @@ export default async function SkuPage({ params }: PageProps) {
   if (!detail) notFound();
 
   return (
-    <AppShell user={toShellUser(user)}>
+    <AppShell user={toShellUser(user)} asOfDate={detail.asOfDate}>
       <nav aria-label="Breadcrumb" className="mb-4 text-[12.5px]">
         <Link href="/" className="inline-flex items-center gap-1 text-ink-2 hover:text-brand">
           <ArrowLeft size={14} aria-hidden /> Morning Cockpit
