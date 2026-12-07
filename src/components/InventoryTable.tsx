@@ -1,0 +1,445 @@
+"use client";
+
+import { useEffect, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, Download, Search, X } from "lucide-react";
+import type { CategoryCode, InventoryListItemDto, InventoryListQuery, InventoryListResponseDto, PriorityReason, SnapshotSummaryDto } from "@/contracts";
+import { DATA_SOURCE_MODE, getFilterOptions, getInventoryList, type InventoryListParams } from "@/lib/data-source";
+import {
+  ACTION_LABELS,
+  buildCsv,
+  downloadCsv,
+  formatCurrencyCents,
+  formatDos,
+  formatMonthDay,
+  formatShortDate,
+  formatUnits,
+  REASON_LABELS,
+} from "@/lib/format";
+import { ActionPill, buttonClass, ChannelPill, cx, ErrorBanner, FlagDots, inputClass, ReasonBadge, REASON_TONE, Skeleton, Tag } from "./ui";
+
+type ReasonFilter = "all" | "actionable" | PriorityReason;
+
+const SORTS: { value: string; label: string; sortBy: InventoryListQuery["sortBy"]; sortDir: "asc" | "desc" }[] = [
+  { value: "priority", label: "Priority score", sortBy: "priority_score", sortDir: "desc" },
+  { value: "deficit", label: "Earliest deficit", sortBy: "first_deficit_day", sortDir: "asc" },
+  { value: "exposure", label: "30d exposure", sortBy: "exposure_30d", sortDir: "desc" },
+  { value: "excess", label: "Excess at cost", sortBy: "excess_value", sortDir: "desc" },
+  { value: "dos", label: "Lowest days of supply", sortBy: "days_of_supply", sortDir: "asc" },
+  { value: "available", label: "Most available units", sortBy: "available_units", sortDir: "desc" },
+  { value: "sku", label: "SKU A→Z", sortBy: "sku", sortDir: "asc" },
+];
+
+interface Filters {
+  q: string;
+  reason: ReasonFilter;
+  category: CategoryCode | "";
+  supplierCode: string;
+  channel: "all" | "retail" | "dtc";
+  sort: string;
+  page: number;
+  pageSize: number;
+}
+
+const DEFAULT_FILTERS: Filters = { q: "", reason: "all", category: "", supplierCode: "", channel: "all", sort: "priority", page: 1, pageSize: 25 };
+
+function toParams(f: Filters, override: Partial<InventoryListParams> = {}): InventoryListParams {
+  const sort = SORTS.find((s) => s.value === f.sort) ?? SORTS[0]!;
+  return {
+    ...(f.q.trim() ? { q: f.q.trim() } : {}),
+    ...(f.reason !== "all" && f.reason !== "actionable" ? { reason: f.reason } : {}),
+    ...(f.reason === "actionable" ? { onlyActionable: true } : {}),
+    ...(f.category ? { category: f.category } : {}),
+    ...(f.supplierCode ? { supplierCode: f.supplierCode } : {}),
+    channel: f.channel,
+    sortBy: sort.sortBy,
+    sortDir: sort.sortDir,
+    page: f.page,
+    pageSize: f.pageSize,
+    ...override,
+  };
+}
+
+export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { initial: InventoryListResponseDto; snapshot: SnapshotSummaryDto; onOpenSku: (sku: string) => void; activeSku: string | null }) {
+  const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+  const [query, setQuery] = useState("");
+  const [data, setData] = useState<InventoryListResponseDto>(initial);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const options = useMemo(() => getFilterOptions(), []);
+
+  // Debounce free-text search
+  useEffect(() => {
+    const t = window.setTimeout(() => setFilters((f) => (f.q === query ? f : { ...f, q: query, page: 1 })), 160);
+    return () => window.clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    getInventoryList(toParams(filters))
+      .then((res) => {
+        if (!active) return;
+        setData(res);
+        setError(null);
+      })
+      .catch(() => active && setError("Could not load inventory. Check your connection and retry."))
+      .finally(() => active && setLoading(false));
+    return () => {
+      active = false;
+    };
+  }, [filters, attempt]);
+
+  const update = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, page: 1, ...patch }));
+  const isFiltered = filters.q !== "" || filters.reason !== "all" || filters.category !== "" || filters.supplierCode !== "" || filters.channel !== "all";
+  const clearAll = () => {
+    setQuery("");
+    setFilters((f) => ({ ...DEFAULT_FILTERS, pageSize: f.pageSize, sort: f.sort }));
+  };
+
+  const reasonPills: { value: ReasonFilter; label: string; count: number }[] = [
+    { value: "all", label: "All", count: snapshot.totalSkus },
+    { value: "actionable", label: "Actionable", count: snapshot.actionableSkusCount },
+    { value: "stockout_risk", label: "Stockout risk", count: snapshot.stockout30dCount },
+    { value: "late_supplier", label: "Late supplier", count: snapshot.lateSupplierSkusCount },
+    { value: "excess_stock", label: "Excess stock", count: snapshot.excessSkusCount },
+    { value: "rop_trigger", label: "ROP trigger", count: snapshot.ropTriggerCount },
+    { value: "healthy", label: "Healthy", count: snapshot.healthySkusCount },
+  ];
+
+  async function exportCsv() {
+    setExporting(true);
+    try {
+      const all = await getInventoryList(toParams(filters, { page: 1, pageSize: 200 }));
+      const headers = ["Rank", "SKU", "Product", "Category", "Primary supplier", "Primary channel", "Priority score", "Primary reason", "Secondary flags", "Why today", "Available units", "Firm inbound units", "Uncertain overdue units", "Days of supply", "First deficit date", "30d contribution exposure (USD)", "Excess units", "Excess at standard cost (USD)", "Recommended action", "Recommended qty (units)", "Recommended supplier", "Mode", "Order cash (USD)", "Action deadline"];
+      const rows = all.items.map((i, idx) => [
+        idx + 1, i.sku, i.name, i.categoryLabel, i.primarySupplierCode, i.primaryChannel, i.priorityScoreRounded, REASON_LABELS[i.primaryReason], i.secondaryFlags.map((f) => REASON_LABELS[f]).join("; "), i.reasonSummary,
+        i.availableUnits, i.firmInboundUnits, i.uncertainOverdueUnits, i.daysOfSupply === null ? "No forecast demand" : i.daysOfSupply, i.firstDeficitDate,
+        i.exposure30dCents / 100, i.excessUnits, i.excessValueCents / 100, ACTION_LABELS[i.recommendedAction], i.recommendedQtyUnits, i.recommendedSupplierCode, i.recommendedMode, i.recommendedOrderCashCents / 100, i.actionDeadlineDate,
+      ]);
+      downloadCsv(`meridian-priority-${all.asOfDate}.csv`, buildCsv(headers, rows));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const start = data.totalMatching === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
+  const end = Math.min(data.totalMatching, data.page * data.pageSize);
+
+  return (
+    <section aria-labelledby="priority-heading" className="rounded-[3px] border border-hairline bg-card">
+      <div className="border-b border-hairline px-4 pb-3 pt-4 lg:px-5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <p className="eyebrow">Ranked by priority score · all products</p>
+            <h2 id="priority-heading" className="font-display text-[19px] font-semibold leading-tight">Priority &amp; full catalog</h2>
+          </div>
+          <div className="tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-3">
+            <span>Filtered 30d exposure <strong className="text-critical">{formatCurrencyCents(data.filteredExposure30dCents, { compact: true })}</strong></span>
+            <span>Filtered excess at cost <strong className="text-excess">{formatCurrencyCents(data.filteredExcessCashCents, { compact: true })}</strong></span>
+          </div>
+        </div>
+
+        <div className="mt-3 flex flex-col gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1 lg:max-w-[360px]">
+              <Search size={14} aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-ink-3" />
+              <label htmlFor="inv-search" className="sr-only">Search SKUs</label>
+              <input
+                id="inv-search"
+                type="search"
+                value={query}
+                maxLength={80}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={`Search all ${snapshot.totalSkus} SKUs — code, name, supplier…`}
+                className={cx(inputClass, "w-full pl-8")}
+              />
+            </div>
+            <FilterSelect id="f-cat" label="Category" value={filters.category} onChange={(v) => update({ category: v as CategoryCode | "" })} options={[{ value: "", label: "All categories" }, ...options.categories.map((c) => ({ value: c.code, label: c.label }))]} />
+            <FilterSelect id="f-sup" label="Supplier" value={filters.supplierCode} onChange={(v) => update({ supplierCode: v })} options={[{ value: "", label: "All suppliers" }, ...options.suppliers.map((s) => ({ value: s.code, label: `${s.code} · ${s.name}` }))]} />
+            <FilterSelect id="f-ch" label="Channel" value={filters.channel} onChange={(v) => update({ channel: v === "retail" || v === "dtc" ? v : "all" })} options={[{ value: "all", label: "All channels" }, { value: "retail", label: "Retail" }, { value: "dtc", label: "DTC" }]} />
+            <FilterSelect id="f-sort" label="Sort by" value={filters.sort} onChange={(v) => update({ sort: v })} options={SORTS.map((s) => ({ value: s.value, label: s.label }))} />
+            <button type="button" onClick={exportCsv} disabled={exporting || data.totalMatching === 0} className={cx(buttonClass.secondary, "ml-auto")}>
+              <Download size={14} aria-hidden /> {exporting ? "Exporting…" : "Export CSV"}
+            </button>
+          </div>
+
+          <div role="group" aria-label="Filter by reason" className="-mx-1 flex gap-1 overflow-x-auto px-1 pb-0.5">
+            {reasonPills.map((p) => {
+              const selected = filters.reason === p.value;
+              const tone = p.value !== "all" && p.value !== "actionable" ? REASON_TONE[p.value] : null;
+              return (
+                <button
+                  key={p.value}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => update({ reason: p.value })}
+                  className={cx(
+                    "inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[12px] font-medium transition-colors",
+                    selected ? "border-ink bg-ink text-white" : "border-hairline bg-card text-ink-2 hover:border-ink-3/50 hover:text-ink",
+                  )}
+                >
+                  {tone ? <span aria-hidden className={cx("h-1.5 w-1.5 rounded-full", selected ? "bg-white" : tone.dot)} /> : null}
+                  {p.label}
+                  <span className={cx("tabular-nums text-[11px]", selected ? "text-white/75" : "text-ink-3")}>{p.count}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {error ? (
+        <div className="p-4">
+          <ErrorBanner message={error} onRetry={() => setAttempt((a) => a + 1)} />
+        </div>
+      ) : data.totalMatching === 0 ? (
+        <div className="flex flex-col items-center gap-2 px-4 py-14 text-center">
+          <p className="font-display text-[17px] font-semibold">No SKUs match these filters</p>
+          <p className="max-w-sm text-[13px] text-ink-3">Try a broader search or remove a filter. Every one of the {snapshot.totalSkus} SKUs is searchable, including healthy and excess items.</p>
+          <button type="button" onClick={clearAll} className={cx(buttonClass.secondary, "mt-2")}>
+            <X size={14} aria-hidden /> Clear filters
+          </button>
+        </div>
+      ) : (
+        <div className={cx("transition-opacity", loading && "opacity-60")} aria-busy={loading}>
+          <DesktopTable items={data.items} rankOffset={start - 1} onOpenSku={onOpenSku} activeSku={activeSku} />
+          <MobileCards items={data.items} rankOffset={start - 1} onOpenSku={onOpenSku} />
+        </div>
+      )}
+
+      <div className="tabular-nums flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-2.5 text-[12px] text-ink-2 lg:px-5">
+        <div className="flex flex-wrap items-center gap-3">
+          <span aria-live="polite">
+            Showing <strong>{start}–{end}</strong> of <strong>{data.totalMatching}</strong> SKUs
+            {isFiltered ? (
+              <button type="button" onClick={clearAll} className="ml-2 text-brand underline underline-offset-2">Clear filters</button>
+            ) : null}
+          </span>
+          {DATA_SOURCE_MODE === "fixture" ? <Tag title="T3 fixture adapter — live API serves all 200 SKUs">Fixture data · pinned demo SKUs</Tag> : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <label htmlFor="page-size" className="text-ink-3">Rows</label>
+          <select id="page-size" value={filters.pageSize} onChange={(e) => update({ pageSize: Number(e.target.value) })} className={cx(inputClass, "h-7")}>
+            {[10, 25, 50, 100].map((n) => (
+              <option key={n} value={n}>{n}</option>
+            ))}
+          </select>
+          <button type="button" className={cx(buttonClass.secondary, "h-7 px-2")} disabled={data.page <= 1} onClick={() => setFilters((f) => ({ ...f, page: f.page - 1 }))} aria-label="Previous page">
+            <ChevronLeft size={14} aria-hidden /> Previous
+          </button>
+          <span className="text-ink-3">{data.page} / {data.totalPages}</span>
+          <button type="button" className={cx(buttonClass.secondary, "h-7 px-2")} disabled={data.page >= data.totalPages} onClick={() => setFilters((f) => ({ ...f, page: f.page + 1 }))} aria-label="Next page">
+            Next <ChevronRight size={14} aria-hidden />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function FilterSelect({ id, label, value, onChange, options }: { id: string; label: string; value: string; onChange: (v: string) => void; options: { value: string; label: string }[] }) {
+  return (
+    <div className="flex items-center">
+      <label htmlFor={id} className="sr-only">{label}</label>
+      <select id={id} value={value} onChange={(e) => onChange(e.target.value)} className={cx(inputClass, "max-w-[180px]", value && value !== "all" && value !== "priority" && "border-brand/50 text-brand")} title={label}>
+        {options.map((o) => (
+          <option key={o.value} value={o.value}>{o.label}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+function ImpactCell({ item, align = "right" }: { item: InventoryListItemDto; align?: "left" | "right" }) {
+  const cls = align === "right" ? "text-right" : "text-left";
+  if (item.exposure30dCents > 0) {
+    return (
+      <div className={cls}>
+        <div className="tabular-nums text-[14px] font-semibold text-critical">{formatCurrencyCents(item.exposure30dCents, { compact: true })}</div>
+        <div className="text-[10.5px] text-ink-3">30d contrib. exposure</div>
+      </div>
+    );
+  }
+  if (item.excessValueCents > 0) {
+    return (
+      <div className={cls}>
+        <div className="tabular-nums text-[14px] font-semibold text-excess">{formatCurrencyCents(item.excessValueCents, { compact: true })}</div>
+        <div className="text-[10.5px] text-ink-3">excess at std cost</div>
+      </div>
+    );
+  }
+  return <div className={cx(cls, "text-[12px] text-ink-3")}>—</div>;
+}
+
+function ActionCell({ item }: { item: InventoryListItemDto }) {
+  const line =
+    item.recommendedAction === "reorder"
+      ? `${formatUnits(item.recommendedQtyUnits)} u · ${item.recommendedSupplierCode}`
+      : item.recommendedAction === "confirm_or_expedite_po"
+        ? `with ${item.recommendedSupplierCode}`
+        : item.recommendedAction === "stop_buying"
+          ? `${formatUnits(item.excessUnits)} u over policy`
+          : `Pref. ${item.recommendedSupplierCode}`;
+  return (
+    <div className="space-y-0.5">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <ActionPill action={item.recommendedAction} />
+        {item.recommendedAction === "reorder" && item.recommendedMode === "expedite" ? <Tag tone="warning">Expedite</Tag> : null}
+      </div>
+      <div className="tabular-nums text-[12px] text-ink-2">{line}</div>
+      {item.recommendedOrderCashCents > 0 ? <div className="tabular-nums text-[10.5px] text-ink-3">{formatCurrencyCents(item.recommendedOrderCashCents, { compact: true })} order cash</div> : null}
+      <div className="tabular-nums text-[11px] text-ink-3">{item.actionDeadlineDate ? <>Deadline <span className="font-medium text-ink">{formatMonthDay(item.actionDeadlineDate)}</span></> : "No deadline"}</div>
+    </div>
+  );
+}
+
+function StockCell({ item }: { item: InventoryListItemDto }) {
+  return (
+    <div className="tabular-nums space-y-0.5 text-right text-[12px]">
+      <div><span className="text-[14px] font-semibold text-ink">{formatUnits(item.availableUnits)}</span> <span className="text-ink-3">avail.</span></div>
+      <div className="text-ink-2">{item.firmInboundUnits > 0 ? `+${formatUnits(item.firmInboundUnits)} firm inbound` : "No firm inbound"}</div>
+      {item.uncertainOverdueUnits > 0 ? <div className="text-warning">{formatUnits(item.uncertainOverdueUnits)} uncertain overdue</div> : null}
+      <div className={cx(item.daysOfSupply !== null && item.daysOfSupply < 14 ? "text-critical" : "text-ink-3")}>DOS {formatDos(item.daysOfSupply)}</div>
+    </div>
+  );
+}
+
+function WhyCell({ item }: { item: InventoryListItemDto }) {
+  return (
+    <div className="space-y-0.5">
+      <p className="tabular-nums text-[12.5px] leading-snug text-ink">{item.reasonSummary}</p>
+      <p className="tabular-nums text-[11px] text-ink-3">
+        {item.firstDeficitDay !== null ? <span className="text-critical">Deficit Day {item.firstDeficitDay} · {formatShortDate(item.firstDeficitDate)}</span> : null}
+        {item.firstDeficitDay !== null && item.oldestDaysLate > 0 ? " · " : null}
+        {item.oldestDaysLate > 0 ? <span className="text-warning">{item.oldestDaysLate} days late · {formatUnits(item.lateUnits)} u</span> : null}
+      </p>
+    </div>
+  );
+}
+
+function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: readonly InventoryListItemDto[]; rankOffset: number; onOpenSku: (sku: string) => void; activeSku: string | null }) {
+  return (
+    <div className="hidden md:block">
+      <table className="w-full text-left">
+        <caption className="sr-only">Priority-ranked SKUs. Select a product to open its detail drawer.</caption>
+        <thead className="border-b border-ink/80 text-[10.5px] uppercase tracking-[0.06em] text-ink-3">
+          <tr>
+            <th scope="col" className="w-[132px] py-2 pl-5 pr-3 font-semibold">Score &amp; reason</th>
+            <th scope="col" className="py-2 pr-3 font-semibold">Product</th>
+            <th scope="col" className="py-2 pr-3 font-semibold">Status / why today</th>
+            <th scope="col" className="w-[150px] py-2 pr-3 text-right font-semibold">Stock &amp; cover</th>
+            <th scope="col" className="w-[118px] py-2 pr-3 text-right font-semibold">Impact ($)</th>
+            <th scope="col" className="w-[178px] py-2 pr-5 font-semibold">Suggested action</th>
+          </tr>
+        </thead>
+        <tbody>
+          {items.map((item, idx) => (
+            <tr
+              key={item.sku}
+              onClick={() => onOpenSku(item.sku)}
+              className={cx("cursor-pointer border-b border-hairline align-top transition-colors hover:bg-subtle/70", activeSku === item.sku && "bg-brand-soft/60")}
+            >
+              <td className="py-3 pl-5 pr-3">
+                <div className="flex items-baseline gap-2">
+                  <span className="tabular-nums text-[10.5px] text-ink-3">#{rankOffset + idx + 1}</span>
+                  <span className="tabular-nums font-display text-[22px] font-semibold leading-none text-ink">{item.priorityScoreRounded}</span>
+                </div>
+                <div className="mt-1.5"><ReasonBadge reason={item.primaryReason} size="xs" /></div>
+                <div className="mt-1"><FlagDots flags={item.secondaryFlags} /></div>
+              </td>
+              <td className="py-3 pr-3">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onOpenSku(item.sku);
+                  }}
+                  className="text-left"
+                  aria-label={`Open detail for ${item.sku} ${item.name}`}
+                >
+                  <span className="block font-mono text-[11.5px] font-semibold text-ink-2">{item.sku}</span>
+                  <span className="block text-[13.5px] font-medium leading-snug text-ink hover:text-brand hover:underline hover:underline-offset-2">{item.name}</span>
+                </button>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] text-ink-3">{item.categoryLabel} · {item.primarySupplierCode}</span>
+                  <ChannelPill channel={item.primaryChannel} />
+                  {item.isPinnedScenario ? <Tag tone="brand">Pinned</Tag> : null}
+                </div>
+              </td>
+              <td className="py-3 pr-3"><WhyCell item={item} /></td>
+              <td className="py-3 pr-3"><StockCell item={item} /></td>
+              <td className="py-3 pr-3"><ImpactCell item={item} /></td>
+              <td className="py-3 pr-5"><ActionCell item={item} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function MobileCards({ items, rankOffset, onOpenSku }: { items: readonly InventoryListItemDto[]; rankOffset: number; onOpenSku: (sku: string) => void }) {
+  return (
+    <ul className="divide-y divide-hairline md:hidden">
+      {items.map((item, idx) => (
+        <li key={item.sku}>
+          <button type="button" onClick={() => onOpenSku(item.sku)} className="block w-full px-4 py-3 text-left active:bg-subtle">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="tabular-nums font-display text-[20px] font-semibold leading-none">{item.priorityScoreRounded}</span>
+                  <ReasonBadge reason={item.primaryReason} size="xs" />
+                  <span className="tabular-nums text-[10.5px] text-ink-3">#{rankOffset + idx + 1}</span>
+                </div>
+                <p className="mt-1.5 font-mono text-[11px] font-semibold text-ink-2">{item.sku}</p>
+                <p className="text-[14px] font-medium leading-snug">{item.name}</p>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  <span className="text-[11px] text-ink-3">{item.categoryLabel}</span>
+                  <ChannelPill channel={item.primaryChannel} />
+                  {item.isPinnedScenario ? <Tag tone="brand">Pinned</Tag> : null}
+                </div>
+              </div>
+              <ImpactCell item={item} />
+            </div>
+            <div className="mt-2"><WhyCell item={item} /></div>
+            <div className="mt-2 flex items-end justify-between gap-3 border-t border-dashed border-hairline pt-2">
+              <ActionCell item={item} />
+              <div className="tabular-nums text-right text-[11.5px] text-ink-2">
+                <div><strong className="text-ink">{formatUnits(item.availableUnits)}</strong> avail.</div>
+                <div className="text-ink-3">DOS {formatDos(item.daysOfSupply)}</div>
+              </div>
+            </div>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function InventoryTableSkeleton({ rows = 8 }: { rows?: number }) {
+  return (
+    <div className="rounded-[3px] border border-hairline bg-card" aria-busy="true" aria-label="Loading priority table">
+      <div className="space-y-3 border-b border-hairline p-4">
+        <Skeleton className="h-3 w-40" />
+        <Skeleton className="h-5 w-64" />
+        <div className="flex gap-2">
+          <Skeleton className="h-8 w-72" />
+          <Skeleton className="h-8 w-32" />
+          <Skeleton className="h-8 w-32" />
+        </div>
+      </div>
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="grid grid-cols-[80px_1fr_1fr_100px_100px_140px] gap-4 border-b border-hairline px-5 py-4">
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+        </div>
+      ))}
+    </div>
+  );
+}

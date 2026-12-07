@@ -1,0 +1,138 @@
+"use client";
+
+import { useEffect, useState, type ReactNode } from "react";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
+import { LogOut, Menu, X } from "lucide-react";
+import type { SessionUserDto } from "@/contracts";
+import { getSessionUser, logout, SNAPSHOT_LABEL } from "@/lib/data-source";
+import { cx } from "./ui";
+
+const NAV = [
+  { href: "/", label: "Morning Cockpit" },
+  { href: "/suppliers", label: "Suppliers" },
+] as const;
+
+export function MeridianMark({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 28 28" aria-hidden className={className}>
+      <rect x="0.5" y="0.5" width="27" height="27" rx="2" fill="#17365d" />
+      <path d="M14 4 V24" stroke="#f8f7f4" strokeWidth="1.2" />
+      <path d="M5 18 Q14 6 23 18" fill="none" stroke="#f8f7f4" strokeWidth="1.6" />
+      <circle cx="14" cy="12" r="1.8" fill="#f8f7f4" />
+    </svg>
+  );
+}
+
+export function AppShell({ children }: { children: ReactNode }) {
+  const pathname = usePathname();
+  const router = useRouter();
+  const [user, setUser] = useState<SessionUserDto | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    void getSessionUser().then((u) => {
+      if (active) setUser(u);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => setMenuOpen(false), [pathname]);
+
+  async function handleSignOut() {
+    setSigningOut(true);
+    await logout();
+    router.push("/login");
+  }
+
+  const isActive = (href: string) => (href === "/" ? pathname === "/" || pathname.startsWith("/skus") : pathname.startsWith(href));
+
+  return (
+    <div className="min-h-screen">
+      <a href="#main" className="sr-only focus:not-sr-only focus:absolute focus:left-3 focus:top-3 focus:z-50 focus:bg-card focus:px-3 focus:py-2">
+        Skip to content
+      </a>
+      <header className="sticky top-0 z-30 border-b border-hairline bg-canvas/95 backdrop-blur-[2px]">
+        <div className="mx-auto flex h-14 max-w-[1440px] items-center gap-4 px-4 lg:px-8">
+          <Link href="/" className="flex min-w-0 items-center gap-2.5" aria-label="Meridian Home Goods — Morning Cockpit">
+            <MeridianMark className="h-7 w-7 shrink-0" />
+            <span className="min-w-0 leading-tight">
+              <span className="font-display block truncate text-[15px] font-semibold text-ink">Meridian Home Goods</span>
+              <span className="block truncate text-[11px] text-ink-3">Inventory Intelligence</span>
+            </span>
+          </Link>
+          <span className="tabular-nums hidden whitespace-nowrap rounded-sm border border-hairline bg-card px-2 py-0.5 text-[11px] text-ink-2 xl:inline-block">
+            {SNAPSHOT_LABEL}
+          </span>
+
+          <nav aria-label="Primary" className="ml-auto hidden items-center gap-1 md:flex">
+            {NAV.map((item) => (
+              <Link
+                key={item.href}
+                href={item.href}
+                aria-current={isActive(item.href) ? "page" : undefined}
+                className={cx(
+                  "relative px-3 py-4 text-[13px] font-medium transition-colors",
+                  isActive(item.href) ? "text-brand after:absolute after:inset-x-3 after:bottom-0 after:h-[2px] after:bg-brand" : "text-ink-2 hover:text-ink",
+                )}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </nav>
+
+          <div className="hidden items-center gap-3 border-l border-hairline pl-4 md:flex">
+            <div className="text-right leading-tight">
+              <div className="text-[12.5px] font-medium text-ink">{user?.displayName ?? "…"}</div>
+              <div className="text-[10.5px] text-ink-3">{user?.readOnly === false ? "Admin" : "Read-only"}</div>
+            </div>
+            <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-2.5 text-[12.5px] font-medium text-ink-2 hover:bg-subtle hover:text-ink disabled:opacity-60">
+              <LogOut size={14} aria-hidden />
+              {signingOut ? "Signing out…" : "Sign out"}
+            </button>
+          </div>
+
+          <button
+            type="button"
+            className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-hairline bg-card md:hidden"
+            aria-expanded={menuOpen}
+            aria-controls="mobile-nav"
+            aria-label={menuOpen ? "Close menu" : "Open menu"}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            {menuOpen ? <X size={16} aria-hidden /> : <Menu size={16} aria-hidden />}
+          </button>
+        </div>
+
+        {menuOpen ? (
+          <div id="mobile-nav" className="border-t border-hairline bg-card px-4 pb-4 pt-2 md:hidden">
+            <p className="tabular-nums py-2 text-[11px] text-ink-3">{SNAPSHOT_LABEL}</p>
+            <nav aria-label="Primary mobile" className="flex flex-col">
+              {NAV.map((item) => (
+                <Link key={item.href} href={item.href} aria-current={isActive(item.href) ? "page" : undefined} className={cx("border-b border-hairline py-2.5 text-[14px] font-medium", isActive(item.href) ? "text-brand" : "text-ink")}>
+                  {item.label}
+                </Link>
+              ))}
+            </nav>
+            <div className="mt-3 flex items-center justify-between">
+              <div className="leading-tight">
+                <div className="text-[13px] font-medium">{user?.displayName ?? "…"}</div>
+                <div className="text-[11px] text-ink-3">Read-only workspace</div>
+              </div>
+              <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline px-2.5 text-[13px] font-medium">
+                <LogOut size={14} aria-hidden /> Sign out
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </header>
+      <main id="main" className="mx-auto max-w-[1440px] px-4 pb-16 pt-6 lg:px-8">
+        {children}
+      </main>
+    </div>
+  );
+}
