@@ -520,7 +520,7 @@ export function MorningVisuals({
                     e.stopPropagation();
                     onSelectCategory(active ? "" : cat.code);
                   }}
-                  title={`${cat.label} — Exposure ${formatCurrencyCents(cat.exposure30dCents, { compact: true })} (${cat.stockoutCount} SKUs) · Excess ${formatCurrencyCents(cat.excessCashCents, { compact: true })} (${cat.excessCount} SKUs)`}
+                  title={`${cat.label} — Exposure ${formatCurrencyCents(cat.exposure30dCents, { compact: true })} (${cat.stockoutCount} ${cat.stockoutCount === 1 ? "SKU" : "SKUs"}) · Excess ${formatCurrencyCents(cat.excessCashCents, { compact: true })} (${cat.excessCount} ${cat.excessCount === 1 ? "SKU" : "SKUs"})`}
                   className={cx(
                     "group/row grid w-full items-center gap-2 rounded-lg text-left transition-all duration-200 ease-out motion-reduce:transition-none",
                     categoryExpanded
@@ -548,16 +548,18 @@ export function MorningVisuals({
                       className={cx(
                         "tabular-nums shrink-0 text-right text-critical",
                         categoryExpanded
-                          ? "w-[48px] text-[13px] font-semibold sm:w-[132px] sm:text-[15px]"
+                          ? "w-[48px] text-[13px] font-semibold sm:inline-flex sm:w-[140px] sm:items-baseline sm:justify-end sm:gap-2.5 sm:text-[15px]"
                           : "w-[40px] text-[11px] font-medium",
                       )}
                     >
                       {categoryExpanded ? (
                         <>
-                          <span className="mr-2 hidden text-[13px] font-normal text-ink-3 sm:inline">
-                            {cat.stockoutCount} risk
+                          <span className="hidden text-[13px] font-normal text-ink-3 sm:inline">
+                            {cat.stockoutCount} {cat.stockoutCount === 1 ? "SKU" : "SKUs"}
                           </span>
-                          {cat.exposure30dCents > 0 ? formatCurrencyCents(cat.exposure30dCents, { compact: true }) : "—"}
+                          <span className="sm:w-[58px] sm:text-right">
+                            {cat.exposure30dCents > 0 ? formatCurrencyCents(cat.exposure30dCents, { compact: true }) : "—"}
+                          </span>
                         </>
                       ) : cat.exposure30dCents > 0 ? (
                         formatCurrencyCents(cat.exposure30dCents, { compact: true })
@@ -601,14 +603,16 @@ export function MorningVisuals({
                       className={cx(
                         "tabular-nums shrink-0 text-right text-excess",
                         categoryExpanded
-                          ? "w-[52px] text-[13px] font-semibold sm:w-[144px] sm:text-[15px]"
+                          ? "w-[52px] text-[13px] font-semibold sm:inline-flex sm:w-[146px] sm:items-baseline sm:justify-start sm:gap-2.5 sm:text-[15px]"
                           : "w-[42px] text-[11px] font-medium",
                       )}
                     >
-                      {cat.excessCashCents > 0 ? formatCurrencyCents(cat.excessCashCents, { compact: true }) : "—"}
+                      <span className={categoryExpanded ? "sm:w-[66px] sm:text-right" : undefined}>
+                        {cat.excessCashCents > 0 ? formatCurrencyCents(cat.excessCashCents, { compact: true }) : "—"}
+                      </span>
                       {categoryExpanded ? (
-                        <span className="ml-2 hidden text-[13px] font-normal text-ink-3 sm:inline">
-                          {cat.excessCount} over
+                        <span className="hidden text-[13px] font-normal text-ink-3 sm:inline">
+                          {cat.excessCount} {cat.excessCount === 1 ? "SKU" : "SKUs"}
                         </span>
                       ) : null}
                     </span>
