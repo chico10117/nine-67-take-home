@@ -170,7 +170,12 @@ function isDelayQuestion(text: string): boolean {
     /\bdelay\s+(?:by\s+)?(?:\w+[ -])+?(?:days?|weeks?|months?|fortnights?)\b/.test(text);
 }
 
+const UNSUPPORTED_TIME_UNIT = /\b(?:hours?|hrs?|minutes?|mins?|seconds?|secs?|years?|yrs?|quarters?|decades?)\b/;
+
 function delayDurations(text: string): { delay: number | null | undefined; horizon: number | null | undefined } {
+  if (UNSUPPORTED_TIME_UNIT.test(text)) {
+    return { delay: null, horizon: undefined };
+  }
   let delay: number | null | undefined;
   let horizon: number | null | undefined;
   for (const match of text.matchAll(DURATION)) {

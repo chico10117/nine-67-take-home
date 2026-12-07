@@ -108,8 +108,8 @@ export async function POST(request: Request) {
       sql,
     );
     if (!acctLimit.allowed) {
-      // Refund the IP slot since the account bucket itself rejected this request.
-      await releaseRateLimitHit(ipBucket, sql);
+      // Refund the IP slot for the exact issuing window since the account bucket rejected this request.
+      await releaseRateLimitHit(ipBucket, sql, ipLimit.windowStart);
       const retryAfterSeconds = Math.max(acctLimit.retryAfterSeconds, 1);
       await writeAuditEvent(
         {
@@ -186,7 +186,7 @@ export async function POST(request: Request) {
 
     await Promise.all([
       resetRateLimit(accountBucket, sql),
-      releaseRateLimitHit(ipBucket, sql),
+      releaseRateLimitHit(ipBucket, sql, ipLimit.windowStart),
     ]);
 
     await writeAuditEvent(

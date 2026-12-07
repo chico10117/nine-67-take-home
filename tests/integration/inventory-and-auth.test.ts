@@ -400,7 +400,8 @@ describe("protected evidence handlers and runtime grants", () => {
       const [bucket] = await getRuntimeSql()<{ hit_count: number }[]>`
         SELECT hit_count FROM rate_buckets WHERE bucket_key = ${rateAccountBucket}
       `;
-      expect(bucket?.hit_count).toBeGreaterThanOrEqual(5);
+      // Denied 429 must NOT increment hit_count past 5 (prevents distorted refunds).
+      expect(bucket?.hit_count).toBe(5);
 
       // Independent IP limit of 5 across 6 distinct accounts.
       for (let i = 0; i < 5; i++) {

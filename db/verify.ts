@@ -123,6 +123,7 @@ async function verify(): Promise<void> {
       const [hardening] = z.array(z.object({
         rls_missing: z.number().int(),
         view_invoker: z.boolean(),
+        api_roles_checked: z.number().int(),
         api_roles_leaked: z.number().int(),
       })).parse(await tx`
         SELECT
@@ -135,6 +136,7 @@ async function verify(): Promise<void> {
             WHERE n.nspname = 'public' AND c.relname = 'v_open_po_lines' AND c.relkind = 'v'
               AND 'security_invoker=true' = ANY(COALESCE(c.reloptions, '{}'))
           ) AS view_invoker,
+          (SELECT count(*)::int FROM pg_roles r WHERE r.rolname IN ('anon', 'authenticated')) AS api_roles_checked,
           (SELECT count(*)::int FROM pg_roles r
            WHERE r.rolname IN ('anon', 'authenticated')
              AND (
@@ -149,7 +151,9 @@ async function verify(): Promise<void> {
       `);
       report(
         "RLS / security_invoker / API role lockdown",
-        hardening ? `missing=${hardening.rls_missing} invoker=${hardening.view_invoker} api_leaks=${hardening.api_roles_leaked}` : "missing",
+        hardening
+          ? `missing=${hardening.rls_missing} invoker=${hardening.view_invoker} api_roles=${hardening.api_roles_checked} api_leaks=${hardening.api_roles_leaked}`
+          : "missing",
         !!hardening && hardening.rls_missing === 0 && hardening.view_invoker && hardening.api_roles_leaked === 0,
       );
     });

@@ -17,6 +17,9 @@ BEGIN
 END;
 $$;
 
+-- Prevent ungranted roles (including Supabase anon/authenticated) from inheriting public schema access via PUBLIC.
+REVOKE CREATE, USAGE ON SCHEMA public FROM PUBLIC;
+
 -- Lock down managed-provider API roles (e.g. Supabase PostgREST anon/authenticated) when present.
 DO $$
 DECLARE

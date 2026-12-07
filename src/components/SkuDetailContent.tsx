@@ -38,7 +38,7 @@ export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuD
 
       <Section title="Supplier trade-offs & what-if" eyebrow={`All approved sources · comparison horizon K = ${detail.comparisonHorizonDays} days`}>
         <Simulator detail={detail} onResult={setSim} />
-        <SupplierMatrix options={sim?.supplierOptions ?? detail.supplierOptions} selectedId={sim?.selectedOption?.optionId ?? null} />
+        <SupplierMatrix options={sim?.supplierOptions ?? detail.supplierOptions} selectedId={sim?.selectedOption?.optionId ?? null} comparisonHorizonDays={detail.comparisonHorizonDays} />
       </Section>
 
       <Section title="Demand by channel" eyebrow="Forecast method, margin & recent history">
@@ -386,10 +386,18 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
             <span className={cx("font-semibold", exposureDelta > 0 ? "text-critical" : exposureDelta < 0 ? "text-healthy" : "text-ink-3")}>({formatCurrencyCents(exposureDelta, { signed: true })})</span>
             <span className="mx-2 text-hairline">|</span>
             {result.selectedOption ? (
-              <span data-testid="simulation-selected-option">
-                <span className="text-ink-3">Order </span>
-                <strong className="font-mono text-[12px]">{result.selectedOption.supplierCode}</strong> · {result.selectedOption.mode} · Day {result.selectedOption.arrivalDay}
-              </span>
+              result.selectedOption.orderQtyUnits === 0 ? (
+                <span data-testid="simulation-selected-option">
+                  <span className="text-ink-3">Hold (0 u · </span>
+                  <strong className="font-mono text-[12px]">{result.selectedOption.supplierCode}</strong>
+                  <span className="text-ink-3">)</span>
+                </span>
+              ) : (
+                <span data-testid="simulation-selected-option">
+                  <span className="text-ink-3">Order </span>
+                  <strong className="font-mono text-[12px]">{result.selectedOption.supplierCode}</strong> · {result.selectedOption.mode} · Day {result.selectedOption.arrivalDay}
+                </span>
+              )
             ) : (
               <span data-testid="simulation-selected-option" className="text-ink-3">No replacement order included</span>
             )}
@@ -409,7 +417,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
 
 // ─────────────────────────────── Supplier matrix ───────────────────────────────
 
-function SupplierMatrix({ options, selectedId }: { options: readonly SupplierOptionDto[]; selectedId: string | null }) {
+function SupplierMatrix({ options, selectedId, comparisonHorizonDays }: { options: readonly SupplierOptionDto[]; selectedId: string | null; comparisonHorizonDays: number }) {
   if (options.length === 0) return <p className="text-[13px] text-ink-3">No approved supplier options.</p>;
   const rows: { label: string; render: (o: SupplierOptionDto) => ReactNode; hint?: string }[] = [
     { label: "Mode · variant", render: (o) => <span className="capitalize">{o.mode} · {o.variant.replace("_", " ")}</span> },
@@ -424,11 +432,11 @@ function SupplierMatrix({ options, selectedId }: { options: readonly SupplierOpt
     { label: "Lead time (mean ± sd)", render: (o) => <span>{formatDecimal(o.leadTimeMeanDays)} ± {formatDecimal(o.leadTimeStdDays)} d <Tag>{LEAD_SOURCE_LABELS[o.leadTimeSource]}</Tag></span> },
     { label: "OTD (n/d)", render: (o) => formatOtd(o.otdRate, o.otdNumerator, o.otdDenominator) },
     { label: "Pre-arrival unmet", render: (o) => <span className={o.preArrivalUnmetRetailUnits + o.preArrivalUnmetDtcUnits > 0 ? "text-critical" : undefined}>{formatUnits(o.preArrivalUnmetRetailUnits + o.preArrivalUnmetDtcUnits)} u <span className="text-ink-3">(R {formatUnits(o.preArrivalUnmetRetailUnits)} · D {formatUnits(o.preArrivalUnmetDtcUnits)})</span></span> },
-    { label: "Pre-arrival exposure", render: (o) => formatCurrencyCents(o.preArrivalExposureCents) },
+    { label: "Pre-arrival exposure", render: (o) => formatCurrencyCents(o.preArrivalExposureCents), hint: "through arrival day − 1 (may exceed K on long delays)" },
     { label: "Residual unmet", render: (o) => `${formatUnits(o.residualUnmetUnits)} u · ${formatCurrencyCents(o.residualExposureCents)}` },
     { label: "Post-order cover", render: (o) => (o.postOrderCoverDays === null ? "No forecast demand" : `${formatDecimal(o.postOrderCoverDays)} days`) },
     { label: "Late-arrival sensitivity", render: (o) => (o.lateSensitivityDelayDays > 0 ? `+${o.lateSensitivityDelayDays}d → +${formatUnits(o.lateSensitivityExtraUnmetUnits)} unmet (${formatCurrencyCents(o.lateSensitivityExtraExposureCents, { compact: true })})` : "—") },
-    { label: "Total decision cost", render: (o) => formatCurrencyCents(o.totalDecisionCostCents), hint: "unmet exposure + freight + carrying + acq. variance" },
+    { label: "Total decision cost", render: (o) => formatCurrencyCents(o.totalDecisionCostCents), hint: `scored within common ${comparisonHorizonDays}d horizon K` },
   ];
 
   return (

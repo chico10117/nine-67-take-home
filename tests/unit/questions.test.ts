@@ -1143,4 +1143,9 @@ describe("answerQuestion", () => {
     expect(typeof channels.response.rows[0]?.cells.grossMarginPct).toBe("number");
     assertCellKinds(channels.response);
   });
+
+  it("does not silently default unsupported delay time units (hours, years) to 7 days", () => {
+    expect(parseQuestionLocally("If SUP-04 slips by 72 hours, what breaks?")).toBeNull();
+    expect(parseQuestionLocally("What happens if SUP-04 is delayed by a year?")).toBeNull();
+  });
 });
