@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AskStreamEvent } from "@/contracts/ask";
+import { ASK_HISTORY_MAX_MESSAGES, ASK_HISTORY_MESSAGE_MAX_CHARS, ASK_QUESTION_MAX_CHARS, type AskStreamEvent } from "@/contracts/ask";
 import { FIXTURE_INVENTORY_ITEMS, FIXTURE_SNAPSHOT_SUMMARY, FIXTURE_SUPPLIERS } from "@/contracts/fixtures";
 import type { InventoryListItemDto } from "@/contracts/inventory";
 import {
@@ -7,7 +7,7 @@ import {
   coerceSqlCell,
   validateReadonlySql,
 } from "@/inventory/readonly-sql";
-import { runGroundedAssistant } from "@/questions/assistant";
+import { buildInitialInput, runGroundedAssistant } from "@/questions/assistant";
 import { answerQuestion } from "@/questions/service";
 import { aggregateInventory, allocateReorderBudget, buildToolRegistry, capToolOutput, sqlEvidence } from "@/questions/tools";
 import type { AskDataPort } from "@/questions/types";
@@ -619,5 +619,23 @@ describe("runGroundedAssistant — streaming Responses API loop", () => {
     const capped = capToolOutput(payload, 1_024);
     expect(Buffer.byteLength(capped, "utf8")).toBeLessThanOrEqual(1_024);
     expect(() => JSON.parse(capped)).not.toThrow();
+  });
+});
+
+describe("buildInitialInput — model input honours the shared Ask limits", () => {
+  it("passes full-length question and history through and keeps only the last N messages", () => {
+    const history = Array.from({ length: ASK_HISTORY_MAX_MESSAGES + 2 }, (_, i) => ({
+      role: i % 2 === 0 ? ("user" as const) : ("assistant" as const),
+      content: `${i}`.padEnd(ASK_HISTORY_MESSAGE_MAX_CHARS + 50, "h"),
+    }));
+    const input = buildInitialInput("q".repeat(ASK_QUESTION_MAX_CHARS + 50), history);
+    expect(input).toHaveLength(ASK_HISTORY_MAX_MESSAGES + 1);
+    const last = input[input.length - 1] as { role: string; content: string };
+    expect(last.role).toBe("user");
+    expect(last.content).toHaveLength(ASK_QUESTION_MAX_CHARS);
+    for (const item of input.slice(0, -1) as { content: string }[]) {
+      expect(item.content).toHaveLength(ASK_HISTORY_MESSAGE_MAX_CHARS);
+    }
+    expect((input[0] as { content: string }).content.startsWith("2")).toBe(true);
   });
 });

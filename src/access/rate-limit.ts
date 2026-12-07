@@ -1,4 +1,5 @@
 import type { Sql } from "postgres";
+import { ASK_RATE_LIMIT_PER_MINUTE } from "@/contracts/ask";
 import { getAccessSql } from "./db";
 
 export interface RateLimitPolicy {
@@ -11,8 +12,8 @@ export const RATE_LIMIT_POLICIES = {
   loginFailureAccount: { maxHits: 5, windowSeconds: 15 * 60 },
   /** 5 failed login attempts per IP per 15 minutes (`SPEC.md` §7). */
   loginFailureIp: { maxHits: 5, windowSeconds: 15 * 60 },
-  /** 15 "Ask the Data" requests per user per minute, shared by `/api/ask` and `/api/ask/stream` (`SPEC.md` §7). */
-  askPerUser: { maxHits: 15, windowSeconds: 60 },
+  /** `ASK_RATE_LIMIT_PER_MINUTE` "Ask the Data" requests per user per minute, shared by `/api/ask` and `/api/ask/stream` (`SPEC.md` §7). */
+  askPerUser: { maxHits: ASK_RATE_LIMIT_PER_MINUTE, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitPolicy>;
 
 export interface RateLimitResult {

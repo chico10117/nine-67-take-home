@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  ASK_HISTORY_MAX_MESSAGES,
+  ASK_HISTORY_MESSAGE_MAX_CHARS,
+  ASK_QUESTION_MAX_CHARS,
   AskResponseDtoSchema,
   type AskHistoryMessage,
   type AskMetric,
@@ -24,13 +27,12 @@ import type { AskDataPort } from "@/questions/types";
 
 export { DEFAULT_OPENAI_MODEL };
 export const DEFAULT_REASONING_EFFORT = "low";
-export const OPENAI_ASSISTANT_TIMEOUT_MS = 45_000;
+export const OPENAI_ASSISTANT_TIMEOUT_MS = 90_000;
 export const MAX_TOOL_CALLS_PER_TURN = 5;
-export const MAX_OUTPUT_TOKENS = 1_200;
+export const MAX_OUTPUT_TOKENS = 2_400;
 export const ASSISTANT_INTENT = "grounded_assistant";
 const MAX_ROUNDS = MAX_TOOL_CALLS_PER_TURN + 2;
-const HISTORY_LIMIT = 8;
-const HISTORY_MESSAGE_MAX_CHARS = 1_500;
+const HISTORY_LIMIT = ASK_HISTORY_MAX_MESSAGES;
 
 const ReasoningEffortSchema = z.enum(["none", "low", "medium", "high"]);
 export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>;
@@ -128,9 +130,9 @@ function sanitizeText(text: string, max: number): string {
 export function buildInitialInput(question: string, history: readonly AskHistoryMessage[] = []): ResponseInputItem[] {
   const prior: ResponseInputItem[] = history
     .slice(-HISTORY_LIMIT)
-    .map((message) => ({ role: message.role, content: sanitizeText(message.content, HISTORY_MESSAGE_MAX_CHARS) }))
+    .map((message) => ({ role: message.role, content: sanitizeText(message.content, ASK_HISTORY_MESSAGE_MAX_CHARS) }))
     .filter((message) => message.content.length > 0);
-  return [...prior, { role: "user", content: sanitizeText(question, 600) }];
+  return [...prior, { role: "user", content: sanitizeText(question, ASK_QUESTION_MAX_CHARS) }];
 }
 
 // ─────────────────────────────── Responses API transport ───────────────────────────────

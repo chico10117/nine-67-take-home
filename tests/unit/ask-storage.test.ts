@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { AskResponseDto } from "@/contracts";
+import { ASK_QUESTION_MAX_CHARS, type AskResponseDto } from "@/contracts";
 import {
   clearAllAskThreads,
   clearAskHistory,
@@ -120,5 +120,25 @@ describe("ask-storage (browser-local Ask history)", () => {
     const long = makeConversationTitle("x".repeat(200));
     expect(long).toHaveLength(120);
     expect(long.endsWith("…")).toBe(true);
+  });
+
+  it("keeps max-length questions and salvages valid threads instead of wiping all history", () => {
+    const longQuestion = "q".repeat(ASK_QUESTION_MAX_CHARS);
+    const good = { ...conv("good", 2_000), turns: [{ id: 1, question: longQuestion, response }] };
+    saveAskHistory("u1", { activeId: "good", conversations: [good] });
+    expect(loadAskHistory("u1").conversations[0]?.turns[0]?.question).toBe(longQuestion);
+
+    const tooLong = { ...conv("bad", 1_000), turns: [{ id: 1, question: "x".repeat(ASK_QUESTION_MAX_CHARS + 1), response }] };
+    const mixed = { ...conv("mixed", 1_500, [1, 2]) };
+    mixed.turns = [mixed.turns[0]!, { id: 2, question: "", response }];
+    local.setItem(
+      "meridian.ask.history.v2:u1",
+      JSON.stringify({ activeId: "bad", conversations: [good, tooLong, mixed] }),
+    );
+    const loaded = loadAskHistory("u1");
+    expect(loaded.conversations.map((c) => c.id)).toEqual(["good", "mixed"]);
+    expect(loaded.conversations.find((c) => c.id === "mixed")?.turns).toHaveLength(1);
+    expect(loaded.activeId).toBeNull();
+    expect(local.getItem("meridian.ask.history.v2:u1")).not.toBeNull();
   });
 });

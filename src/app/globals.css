@@ -95,8 +95,26 @@ body {
   to { transform: translateX(0); opacity: 1; }
 }
 
+.visual-panel-expanded {
+  animation: visual-expand 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.visual-detail-in {
+  animation: visual-detail-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes visual-expand {
+  from { transform: scale(0.988); opacity: 0.9; }
+  to { transform: scale(1); opacity: 1; }
+}
+
+@keyframes visual-detail-in {
+  from { transform: translateY(6px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .skeleton, .drawer-panel { animation: none; }
+  .skeleton, .drawer-panel, .visual-panel-expanded, .visual-detail-in { animation: none; }
 }
 
 /* Native range input in brand ink */
