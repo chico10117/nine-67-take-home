@@ -27,6 +27,7 @@ import {
   type AskRow,
   type AskToolTrace,
 } from "@/contracts";
+import { clearAskThread, loadAskThread, saveAskThread } from "@/lib/ask-storage";
 import { askData, askDataStream, describeError, isApiError } from "@/lib/data-source";
 import { ACTION_LABELS, formatCurrencyCents, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
 import { AskMarkdown } from "./AskMarkdown";
@@ -95,9 +96,10 @@ function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
 }
 
-export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
+export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sku: string) => void }) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [expandedStepsByTurn, setExpandedStepsByTurn] = useState<Record<number, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const threadScrollRef = useRef<HTMLDivElement>(null);
@@ -105,6 +107,24 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
   // Monotonic token: only the active request may mutate its turn; reset/cancel invalidates in-flight runs.
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+
+  // Restore tab-scoped thread after navigating across /suppliers or /skus/[sku] (zero server persistence).
+  useEffect(() => {
+    const saved = loadAskThread(userId);
+    if (saved.length > 0) {
+      requestSeqRef.current = Math.max(requestSeqRef.current, ...saved.map((t) => t.id));
+      setTurns(saved.map((t) => ({ id: t.id, status: "done", question: t.question, response: t.response })));
+    }
+    setHydrated(true);
+  }, [userId]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    const completed = turns
+      .filter((t): t is Extract<Turn, { status: "done" }> => t.status === "done")
+      .map((t) => ({ id: t.id, question: t.question, response: t.response }));
+    saveAskThread(userId, completed);
+  }, [hydrated, userId, turns]);
 
   const isBusy = turns.some((turn) => turn.status === "streaming");
   const hasThread = turns.length > 0;
@@ -242,6 +262,7 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
     requestSeqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
+    clearAskThread(userId);
     setTurns([]);
     setExpandedStepsByTurn({});
     setQuestion("");

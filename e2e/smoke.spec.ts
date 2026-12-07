@@ -407,6 +407,24 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   const inputBox = await input.boundingBox();
   expect(turnBox && inputBox && inputBox.y > turnBox.y).toBe(true);
 
+  // Ask thread persists across /suppliers navigation in the same tab (sessionStorage, zero server storage).
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Suppliers" }).click();
+  await expect(page).toHaveURL(/\/suppliers/);
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Morning Cockpit" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(ask.getByTestId("ask-turn")).toHaveCount(1);
+  await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
+
+  // Visual strip: runway + category risk split filter sync.
+  const visuals = page.getByTestId("morning-visuals");
+  await expect(visuals).toBeVisible();
+  const filterResp = page.waitForResponse((r) => r.url().includes("/api/inventory?") && r.url().includes("category=kitchen_cookware") && r.status() === 200);
+  await visuals.getByRole("button", { name: /Kitchen/i }).click();
+  await filterResp;
+  await expect(page.locator("#f-cat")).toHaveValue("kitchen_cookware");
+  await visuals.getByRole("button", { name: /Clear filter/i }).click();
+  await expect(page.locator("#f-cat")).toHaveValue("");
+
   // Footer glossary starts collapsed and expands on click.
   const glossaryBtn = page.getByRole("button", { name: /Glossary & acronyms/i });
   await expect(glossaryBtn).toHaveAttribute("aria-expanded", "false");

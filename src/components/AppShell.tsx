@@ -4,6 +4,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
+import { clearAllAskThreads } from "@/lib/ask-storage";
 import { logout, SNAPSHOT_LABEL } from "@/lib/data-source";
 import { GlossaryFooter } from "./GlossaryFooter";
 import type { ShellUser } from "./shell-user";
@@ -40,7 +41,8 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
     setSignOutError(null);
     const result = await logout();
     if (result.ok) {
-      // Hard navigation: drops every bit of in-memory client state.
+      // Drop every tab-stored Ask thread and perform a hard navigation so client state resets cleanly.
+      clearAllAskThreads();
       window.location.assign("/login");
       return;
     }

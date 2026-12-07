@@ -3,24 +3,32 @@
 import { useCallback, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
-import type { InventoryListResponseDto, SnapshotSummaryDto } from "@/contracts";
+import type { CategoryCode, InventoryListResponseDto, SnapshotSummaryDto } from "@/contracts";
 import type { SupplierOption } from "@/lib/data-source";
 import { formatCurrencyCents, formatDecimal, formatPercent } from "@/lib/format";
 import { AskPanel } from "./AskPanel";
 import { InventoryTable } from "./InventoryTable";
+import { MorningVisuals, type CategoryRiskRow, type StockoutRunwayPoint } from "./MorningVisuals";
 import { SkuDetailDrawer } from "./SkuDetailDrawer";
 import { cx } from "./ui";
 
 export function MorningCockpit({
+  userId,
   snapshot,
   initialList,
   suppliers,
+  stockoutPoints,
+  categoryRisk,
 }: {
+  userId: string;
   snapshot: SnapshotSummaryDto;
   initialList: InventoryListResponseDto;
   suppliers: readonly SupplierOption[];
+  stockoutPoints: readonly StockoutRunwayPoint[];
+  categoryRisk: readonly CategoryRiskRow[];
 }) {
   const [openSku, setOpenSku] = useState<string | null>(null);
+  const [selectedCategory, setSelectedCategory] = useState<CategoryCode | "">("");
   const closeDrawer = useCallback(() => setOpenSku(null), []);
   const retail = snapshot.channels.find((c) => c.channel === "retail");
   const dtc = snapshot.channels.find((c) => c.channel === "dtc");
@@ -90,9 +98,27 @@ export function MorningCockpit({
         />
       </dl>
 
-      <AskPanel onOpenSku={setOpenSku} />
+      <MorningVisuals
+        asOfDate={snapshot.asOfDate}
+        totalExposure30dCents={snapshot.exposure30dCents}
+        stockoutPoints={stockoutPoints}
+        categoryRisk={categoryRisk}
+        selectedCategory={selectedCategory}
+        onSelectCategory={setSelectedCategory}
+        onOpenSku={setOpenSku}
+      />
 
-      <InventoryTable initial={initialList} snapshot={snapshot} suppliers={suppliers} onOpenSku={setOpenSku} activeSku={openSku} />
+      <AskPanel userId={userId} onOpenSku={setOpenSku} />
+
+      <InventoryTable
+        initial={initialList}
+        snapshot={snapshot}
+        suppliers={suppliers}
+        onOpenSku={setOpenSku}
+        activeSku={openSku}
+        selectedCategory={selectedCategory}
+        onCategoryChange={setSelectedCategory}
+      />
 
       {openSku ? <SkuDetailDrawer sku={openSku} onClose={closeDrawer} /> : null}
     </div>
