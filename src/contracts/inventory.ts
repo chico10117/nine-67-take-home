@@ -336,12 +336,17 @@ export const SkuDetailDtoSchema = z
   .strict();
 export type SkuDetailDto = z.infer<typeof SkuDetailDtoSchema>;
 
+export const SimulateDelayScopeSchema = z.enum(["both", "existing_pos", "proposed_receipt"]);
+export type SimulateDelayScope = z.infer<typeof SimulateDelayScopeSchema>;
+
 export const SimulateRequestSchema = z
   .object({
     supplierCode: SupplierCodeSchema.optional(),
     mode: ShippingModeSchema.default("standard"),
     extraDelayDays: z.number().int().min(0).max(60).default(0),
+    delayScope: SimulateDelayScopeSchema.optional(),
     overrideOrderQtyUnits: z.number().int().min(0).max(1_000_000).optional(),
+    includeConditionalReplacement: z.boolean().optional(),
   })
   .strict();
 export type SimulateRequest = z.infer<typeof SimulateRequestSchema>;
@@ -357,6 +362,7 @@ export const SimulateResponseDtoSchema = z
     baselineExposure30dCents: z.number().int().min(0),
     simulatedExposure30dCents: z.number().int().min(0),
     selectedOption: SupplierOptionDtoSchema.nullable(),
+    scenarioWarning: z.string().nullable().optional(),
     supplierOptions: z.array(SupplierOptionDtoSchema),
     simulatedBalance: z.array(DailyBalancePointDtoSchema),
   })
@@ -395,6 +401,8 @@ export const SuppliersResponseDtoSchema = z
     totalSuppliers: z.number().int().min(0),
     suppliersWithOverdue: z.number().int().min(0),
     totalOverdueLines: z.number().int().min(0),
+    /** Portfolio 30-day contribution exposure deduplicated across distinct SKUs with overdue POs. */
+    totalOverdueExposure30dCents: z.number().int().min(0).optional(),
     suppliers: z.array(SupplierSummaryDtoSchema),
   })
   .strict();
