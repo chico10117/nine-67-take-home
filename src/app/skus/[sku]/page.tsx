@@ -47,7 +47,7 @@ export default async function SkuPage({ params }: PageProps) {
           <ArrowLeft size={14} aria-hidden /> Morning Cockpit
         </Link>
       </nav>
-      <div className="rounded-[3px] border border-hairline bg-card px-4 py-5 md:px-8 md:py-7">
+      <div className="rounded-xl border border-hairline bg-card px-4 py-5 md:px-8 md:py-7">
         <SkuDetailContent detail={detail} headingLevel="h1" />
       </div>
     </AppShell>

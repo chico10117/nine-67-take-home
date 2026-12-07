@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { Loader2, Lock } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { login } from "@/lib/data-source";
 import { cx } from "./ui";
 
@@ -60,11 +60,11 @@ export function LoginForm({ nextPath = "/" }: { nextPath?: string }) {
     }
   }
 
-  const field = "mt-1 block h-10 w-full rounded-[3px] border bg-card px-3 text-[14px] text-ink placeholder:text-ink-3 focus:border-brand focus:outline-none focus-visible:outline-2 focus-visible:outline-brand";
+  const field = "mt-1 block h-10 w-full rounded-lg border bg-card px-3 text-[14px] text-ink placeholder:text-ink-3 focus:border-brand focus:outline-none focus-visible:outline-2 focus-visible:outline-brand";
 
   return (
-    <form onSubmit={onSubmit} noValidate className="space-y-4" aria-describedby={formError ? "login-error" : undefined}>
-      <div role="alert" id="login-error" aria-live="assertive" className={cx(formError ? "rounded-[3px] border border-critical/30 bg-critical-soft px-3 py-2 text-[13px] text-critical" : "sr-only")}>
+    <form method="post" onSubmit={onSubmit} noValidate className="space-y-4" aria-describedby={formError ? "login-error" : undefined}>
+      <div role="alert" id="login-error" aria-live="assertive" className={cx(formError ? "rounded-lg border border-critical/30 bg-critical-soft px-3 py-2 text-[13px] text-critical" : "sr-only")}>
         {formError ?? ""}
       </div>
 
@@ -107,8 +107,8 @@ export function LoginForm({ nextPath = "/" }: { nextPath?: string }) {
         {fieldErrors.password ? <p id="password-error" className="mt-1 text-[12px] text-critical">{fieldErrors.password}</p> : null}
       </div>
 
-      <button type="submit" disabled={submitting} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-[3px] bg-brand text-[14px] font-medium text-white hover:bg-[#122b4a] disabled:cursor-wait disabled:opacity-75">
-        {submitting ? <Loader2 size={16} aria-hidden className="animate-spin" /> : <Lock size={14} aria-hidden />}
+      <button type="submit" disabled={submitting} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-brand text-[14px] font-medium text-white hover:bg-[#122b4a] disabled:cursor-wait disabled:opacity-75">
+        {submitting ? <Loader2 size={16} aria-hidden className="animate-spin" /> : null}
         {submitting ? "Signing in…" : "Sign in"}
       </button>
     </form>

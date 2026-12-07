@@ -48,7 +48,7 @@ interface PositionedDot extends StockoutRunwayPoint {
 }
 
 const VB_W = 720;
-const VB_H = 136;
+const VB_H = 140;
 const PAD_L = 10;
 const PAD_R = 14;
 const BASE_Y = 110;
@@ -130,10 +130,10 @@ export function MorningVisuals({
 
   const ticks = [
     { day: 0, label: "Today" },
-    { day: 7, label: `D7 · ${formatMonthDay(addDaysIso(asOfDate, 6))}` },
-    { day: 14, label: `D14 · ${formatMonthDay(addDaysIso(asOfDate, 13))}` },
-    { day: 21, label: `D21 · ${formatMonthDay(addDaysIso(asOfDate, 20))}` },
-    { day: 30, label: `D30 · ${formatMonthDay(addDaysIso(asOfDate, 29))}` },
+    { day: 7, label: formatMonthDay(addDaysIso(asOfDate, 6)) },
+    { day: 14, label: formatMonthDay(addDaysIso(asOfDate, 13)) },
+    { day: 21, label: formatMonthDay(addDaysIso(asOfDate, 20)) },
+    { day: 30, label: formatMonthDay(addDaysIso(asOfDate, 29)) },
   ];
 
   return (
@@ -141,7 +141,7 @@ export function MorningVisuals({
       {/* 1. 30-Day Stockout Runway */}
       <section
         aria-labelledby="runway-heading"
-        className="flex flex-col justify-between rounded-[3px] border border-hairline bg-card px-4 py-3 lg:col-span-7 lg:px-5"
+        className="flex flex-col justify-between rounded-xl border border-hairline bg-card px-4 py-3 lg:col-span-7 lg:px-5"
       >
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <h2 id="runway-heading" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
@@ -160,7 +160,6 @@ export function MorningVisuals({
               <>
                 <strong className="text-ink">{activePoints.length}</strong> SKUs ·{" "}
                 <strong className="text-critical">{formatCurrencyCents(activeExposure, { compact: true })}</strong>
-                <span className="hidden text-ink-3 sm:inline"> · click a dot to inspect</span>
               </>
             )}
           </p>
@@ -174,7 +173,7 @@ export function MorningVisuals({
               viewBox={`0 0 ${VB_W} ${VB_H}`}
               role="img"
               aria-label={`30-day stockout runway showing ${stockoutPoints.length} at-risk SKUs from Day 1 to Day 30`}
-              className="h-[132px] w-full overflow-visible"
+              className="h-[138px] w-full overflow-visible"
             >
               {/* Immediate 10-day urgency band */}
               <rect
@@ -190,7 +189,7 @@ export function MorningVisuals({
                 y={19}
                 className="fill-critical/70 text-[8.5px] font-semibold uppercase tracking-[0.06em]"
               >
-                Urgent ≤10d
+                ≤10 days
               </text>
 
               {/* Vertical guide ticks */}
@@ -299,9 +298,9 @@ export function MorningVisuals({
                 <text
                   key={t.day}
                   x={xForDay(t.day)}
-                  y={BASE_Y + 15}
+                  y={BASE_Y + 20}
                   textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"}
-                  className="tabular-nums fill-ink-3 text-[9px]"
+                  className="tabular-nums fill-ink-2 text-[13px] font-medium"
                 >
                   {t.label}
                 </text>
@@ -314,7 +313,7 @@ export function MorningVisuals({
       {/* 2. Category Risk Split (independent scales — Exposure & Excess never summed) */}
       <section
         aria-labelledby="cat-risk-heading"
-        className="flex flex-col justify-between rounded-[3px] border border-hairline bg-card px-4 py-3 lg:col-span-5 lg:px-5"
+        className="flex flex-col justify-between rounded-xl border border-hairline bg-card px-4 py-3 lg:col-span-5 lg:px-5"
       >
         <div className="flex items-center justify-between gap-2">
           <h2 id="cat-risk-heading" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3">
@@ -331,10 +330,10 @@ export function MorningVisuals({
           ) : (
             <div className="flex items-center gap-3 text-[10.5px] text-ink-3">
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-[1px] bg-critical" aria-hidden /> Exposure
+                <span className="h-2 w-2 rounded-full bg-critical" aria-hidden /> Exposure
               </span>
               <span className="inline-flex items-center gap-1">
-                <span className="h-2 w-2 rounded-[1px] bg-[#8c6223]" aria-hidden /> Excess
+                <span className="h-2 w-2 rounded-full bg-[#8c6223]" aria-hidden /> Excess
               </span>
             </div>
           )}
@@ -353,7 +352,7 @@ export function MorningVisuals({
                   onClick={() => onSelectCategory(active ? "" : cat.code)}
                   title={`${cat.label} — Exposure ${formatCurrencyCents(cat.exposure30dCents, { compact: true })} (${cat.stockoutCount} SKUs) · Excess ${formatCurrencyCents(cat.excessCashCents, { compact: true })} (${cat.excessCount} SKUs)`}
                   className={cx(
-                    "grid w-full grid-cols-[96px_1fr_1px_1fr] items-center gap-2 rounded-[2px] px-1.5 py-[3px] text-left transition-colors",
+                    "grid w-full grid-cols-[96px_1fr_1px_1fr] items-center gap-2 rounded-md px-1.5 py-[3px] text-left transition-colors",
                     active
                       ? "bg-brand-soft ring-1 ring-brand/40"
                       : "hover:bg-subtle/80",
@@ -369,9 +368,9 @@ export function MorningVisuals({
                     <span className="tabular-nums w-[40px] shrink-0 text-right text-[10.5px] font-medium text-critical">
                       {cat.exposure30dCents > 0 ? formatCurrencyCents(cat.exposure30dCents, { compact: true }) : "—"}
                     </span>
-                    <div className="h-[7px] flex-1 overflow-hidden rounded-[1px] bg-subtle">
+                    <div className="h-[7px] flex-1 overflow-hidden rounded-full bg-subtle">
                       {expPct > 0 ? (
-                        <div className="h-full rounded-[1px] bg-critical/90" style={{ width: `${expPct}%` }} />
+                        <div className="h-full rounded-full bg-critical/90" style={{ width: `${expPct}%` }} />
                       ) : null}
                     </div>
                   </div>
@@ -380,9 +379,9 @@ export function MorningVisuals({
 
                   {/* Independent scale: Excess Cash */}
                   <div className="flex items-center gap-1.5">
-                    <div className="h-[7px] flex-1 overflow-hidden rounded-[1px] bg-subtle">
+                    <div className="h-[7px] flex-1 overflow-hidden rounded-full bg-subtle">
                       {excPct > 0 ? (
-                        <div className="h-full rounded-[1px] bg-[#8c6223]/85" style={{ width: `${excPct}%` }} />
+                        <div className="h-full rounded-full bg-[#8c6223]/85" style={{ width: `${excPct}%` }} />
                       ) : null}
                     </div>
                     <span className="tabular-nums w-[42px] shrink-0 text-right text-[10.5px] font-medium text-excess">

@@ -3,7 +3,8 @@
  *
  * - Credentials come from `.env.local` / `process.env` (`DEMO_USER_EMAIL`, `DEMO_USER_PASSWORD`)
  *   and are never hardcoded or logged.
- * - `/api/ask` budget (10/min/user): 4 POSTs on desktop-chromium + 1 on mobile-chromium (5 total).
+ * - `/api/ask` budget (15/min/user, shared by `/api/ask` + `/api/ask/stream`): 5 POSTs in test 6 and 1 in
+ *   test 12 on desktop-chromium, plus 1 on mobile-chromium (7 total).
  * - Exactly one bad-password attempt (desktop only) against a non-existent account so the demo
  *   account never locks out.
  */
@@ -136,13 +137,19 @@ async function shot(page: Page, name: string) {
 // ─────────────────────────────── 1. Anonymous denial ───────────────────────────────
 
 test("1 · anonymous visitors are denied on every protected page and API", async ({ page, request, baseURL }) => {
-  const expectedOrigin = new URL(baseURL ?? "http://127.0.0.1:3000").origin;
+  // Next.js normalises loopback hosts (127.0.0.1 / [::1]) to `localhost` in middleware URLs; treat them as one origin.
+  const normalizeOrigin = (u: string) => {
+    const url = new URL(u);
+    if (url.hostname === "127.0.0.1" || url.hostname === "[::1]") url.hostname = "localhost";
+    return url.origin;
+  };
+  const expectedOrigin = normalizeOrigin(baseURL ?? "http://127.0.0.1:3000");
   for (const p of ["/", "/suppliers", "/skus/SKU-DTC-HERO"]) {
     await page.goto(p);
     await expect(page).toHaveURL(/\/login(\?|$)/);
     // The redirect must stay on the app's own origin — never an attacker-controlled host.
     const landed = new URL(page.url());
-    expect(landed.origin, `${p} redirects same-origin`).toBe(expectedOrigin);
+    expect(normalizeOrigin(landed.href), `${p} redirects same-origin`).toBe(expectedOrigin);
     expect(landed.pathname).toBe("/login");
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   }
@@ -156,14 +163,29 @@ test("1 · anonymous visitors are denied on every protected page and API", async
   const health = await request.get("/api/health");
   expect(health.status()).toBe(200);
   expect(await health.json()).toEqual({ status: "ok" });
+
+  // The favicon is a public static asset: served directly, never redirected to /login.
+  const icon = await request.get("/icon.svg", { maxRedirects: 0 });
+  expect(icon.status(), "/icon.svg is public").toBe(200);
+  expect(icon.headers()["content-type"] ?? "").toContain("image/svg+xml");
 });
 
 // ─────────────────────────────── 2. Sign-in ───────────────────────────────
 
 test("2 · sign-in rejects a bad password inline and lands on the reconciled cockpit", async ({ page }, info) => {
-  await page.goto("/login");
+  const loginResponse = await page.goto("/login");
   await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   if (isDesktop(info)) await shot(page, "live-login-1440.png");
+
+  // Production CSP never allows eval (dev-only for Fast Refresh); the form degrades to POST without JS.
+  const csp = (await loginResponse?.allHeaders())?.["content-security-policy"] ?? "";
+  expect(csp).toContain("script-src 'self'");
+  if (process.env.E2E_EXPECT_DEV_CSP !== "1") {
+    expect(csp, "production CSP has no unsafe-eval").not.toContain("unsafe-eval");
+    expect(csp, "production CSP has no ws: connect-src").not.toMatch(/connect-src[^;]*\bws:/);
+  }
+  const loginForm = page.locator("form").filter({ has: page.getByRole("button", { name: "Sign in" }) });
+  await expect(loginForm).toHaveAttribute("method", /^post$/i);
 
   if (isDesktop(info)) {
     // Single wrong attempt on a non-existent account (never the demo account).
@@ -184,11 +206,12 @@ test("2 · sign-in rejects a bad password inline and lands on the reconciled coc
   await expect(page.getByText("of 200", { exact: true })).toBeVisible();
   const economics = page.locator("header p.tabular-nums").filter({ hasText: "annual sales" });
   await expect(economics).toContainText("$80.00M");
-  await expect(economics).toContainText("35.0% GM");
-  await expect(economics).toContainText("60.0% GM");
+  await expect(economics).toContainText(/[\d.]+× turns/);
+  // Channel split (Retail / DTC gross margin) is progressively disclosed in the tooltip.
+  await expect(economics).toHaveAttribute("title", /Retail .*35\.0% GM.*DTC .*60\.0% GM/);
 
   // Exposure and excess are two separate KPI cards.
-  const exposure = page.locator("dl > div").filter({ hasText: "30d exposure" });
+  const exposure = page.locator("dl > div").filter({ hasText: "Margin at risk · 30d" });
   const excess = page.locator("dl > div").filter({ hasText: "Excess cash" });
   await expect(exposure).toHaveCount(1);
   await expect(excess).toHaveCount(1);
@@ -207,11 +230,11 @@ test("3 · row #1 is an imminent stockout; SKU-LATE-PART evidence drill-down pre
   const first = rows(page).first();
   await expect(first).toContainText("#1");
   await expect(first).toContainText("Stockout risk");
-  await expect(first).toContainText(/Deficit Day \d+/);
-  await expect(first).toContainText(/30d contrib\. exposure/);
-  await expect(first).toContainText(/\$[\d.]+k/);
+  await expect(first).toContainText(/Stockout [A-Z][a-z]{2} \d+ · day \d+/);
+  await expect(first.locator('[title="30-day contribution exposure"]').first()).toHaveText(/^\$[\d.]+k exposure$/);
   await expect(first).toContainText(/Reorder|Confirm \/ Expedite PO/);
-  await expect(first).toContainText(/Deadline [A-Z][a-z]{2} \d+/);
+  await expect(first).toContainText(/by [A-Z][a-z]{2} \d+/);
+  await expect(first.locator('[title*="Deadline"]').first()).toHaveAttribute("title", /Deadline [A-Z][a-z]{2} \d+/);
   const firstSku = await first.getAttribute("data-sku");
   info.annotations.push({ type: "row1", description: firstSku ?? "?" });
 
@@ -226,9 +249,9 @@ test("3 · row #1 is an imminent stockout; SKU-LATE-PART evidence drill-down pre
   await expect(po).toContainText("600");
   await expect(po).toContainText("900");
   await expect(po).toContainText("Dec 15, 2026");
-  await expect(po).toContainText(/days late/);
+  await expect(po).toContainText(/\d+d late/);
   await po.getByRole("button", { name: /PO-LATE-PART-01/ }).click();
-  await expect(dialog.getByText("Dated receipt history")).toBeVisible();
+  await expect(po.getByRole("button", { name: /PO-LATE-PART-01/ })).toHaveAttribute("aria-expanded", "true");
   await expect(dialog.getByText("+600 units")).toBeVisible();
   await expect(dialog.getByText(/1,500 − 600 =/)).toBeVisible();
 
@@ -253,13 +276,14 @@ test("3 · row #1 is an imminent stockout; SKU-LATE-PART evidence drill-down pre
 
 test("4 · all 200 SKUs are searchable: ordinary, healthy hold and excess stop-buying", async ({ page, baseURL }) => {
   await gotoCockpit(page, baseURL);
-  await expect(page.getByText(/Showing\s+1–25\s+of\s+200\s+SKUs/)).toBeVisible();
+  const pager = page.locator('span[aria-live="polite"]').filter({ hasText: /^\d+–\d+ of \d+/ });
+  await expect(pager).toHaveText(/^1–25 of 200/);
 
   // Page 2 proves pagination across the whole catalog.
   await page.getByRole("button", { name: "Next page" }).click();
-  await expect(page.getByText(/Showing\s+26–50\s+of\s+200\s+SKUs/)).toBeVisible();
+  await expect(pager).toHaveText(/^26–50 of 200/);
   await page.getByRole("button", { name: "Previous page" }).click();
-  await expect(page.getByText(/Showing\s+1–25\s+of\s+200\s+SKUs/)).toBeVisible();
+  await expect(pager).toHaveText(/^1–25 of 200/);
 
   // Ordinary (non-pinned) SKU.
   const ordinary = rows(page).filter({ hasNotText: "Pinned" }).first();
@@ -277,8 +301,9 @@ test("4 · all 200 SKUs are searchable: ordinary, healthy hold and excess stop-b
   dialog = await openRow(page, "SKU-HEALTHY-CTL");
   await expect(dialog.getByText("Hold; no purchase recommended today")).toBeVisible();
   const matrix = dialog.getByRole("region", { name: "Supplier trade-off matrix" });
-  await expect(matrix.getByText("Primary", { exact: true }).first()).toBeVisible();
-  await expect(matrix.locator("tr").filter({ hasText: "Raw need → order qty" }).first()).toContainText(/→\s*0\s*u/);
+  await expect(matrix.locator("thead th").filter({ hasText: /· primary/ }).first()).toBeVisible();
+  // Key "Order qty" row renders raw need → rounded order qty.
+  await expect(matrix.locator("tr").filter({ has: page.getByRole("rowheader", { name: "Order qty", exact: true }) })).toContainText(/→\s*0\s*u/);
   await page.keyboard.press("Escape");
 
   // Excess: Stop buying, $132.7k excess, cancellable inbound.
@@ -287,9 +312,10 @@ test("4 · all 200 SKUs are searchable: ordinary, healthy hold and excess stop-b
   await expect(rows(page).first()).toContainText("$132.7k");
   dialog = await openRow(page, "SKU-EXC-CASH");
   await expect(dialog.getByText("$132,672").first()).toBeVisible();
-  await expect(dialog.getByText("Cancellable").first()).toBeVisible();
+  await expect(dialog.locator("tr").filter({ hasText: /· cancellable/ }).first()).toBeVisible();
   // Cancellable inbound is valued at each PO line's unit cost, not standard cost.
-  const cancellable = dialog.getByText(/Cancellable \/ reducible open inbound/);
+  const cancellable = dialog.getByText(/^Cancellable inbound: [\d,]+ u · \$[\d,]+/);
+  await expect(cancellable).toBeVisible();
   await expect(cancellable).toContainText("at PO cost");
   await expect(cancellable).not.toContainText("at standard cost");
   await page.keyboard.press("Escape");
@@ -307,7 +333,14 @@ test("5 · supplier trade-offs side by side and live read-only simulation", asyn
   expect(await optionHeaders.count()).toBeGreaterThanOrEqual(2);
   const suppliers = new Set((await optionHeaders.allInnerTexts()).map((t) => /SUP-\d+/.exec(t)?.[0]));
   expect(suppliers.size).toBeGreaterThanOrEqual(2);
+  // Key metrics first; the full 17-row comparison is one click away.
   const otdRow = matrix.locator("tr").filter({ hasText: "OTD (n/d)" });
+  await expect(otdRow).toHaveCount(0);
+  const allMetrics = dialog.getByRole("button", { name: "All 17 metrics" });
+  await expect(allMetrics).toHaveAttribute("aria-expanded", "false");
+  await allMetrics.click();
+  await expect(dialog.getByRole("button", { name: "Key metrics only" })).toHaveAttribute("aria-expanded", "true");
+  await expect(matrix.locator("tbody > tr")).toHaveCount(18); // 17 metrics + trade-off summary
   await expect(otdRow).toContainText(/(\d+%|N\/A) \(\d+\/\d+\)/);
 
   // Expedite with "All approved" must stay on an expedite option (SUP-11 offers expedite).
@@ -323,11 +356,10 @@ test("5 · supplier trade-offs side by side and live read-only simulation", asyn
   await simResponse;
   const delta = dialog.getByTestId("simulation-delta");
   await expect(delta).toBeVisible();
-  await expect(delta).toContainText("Simulated");
-  await expect(delta).toContainText(/30d exposure \$[\d,]+ → \$[\d,]+/);
+  await expect(delta).toContainText(/Deficit (Day \d+|none) → (Day \d+|none)/);
+  await expect(delta).toContainText(/Exposure \$[\d,]+ → \$[\d,]+/);
   await expect(dialog.getByRole("button", { name: "+7d" })).toHaveAttribute("aria-pressed", "true");
   await expect(dialog.getByText("Simulation failed")).toHaveCount(0);
-  await expect(dialog.getByText("Simulated").first()).toBeVisible();
 });
 
 // ─────────────────────────────── 6. Ask the Data parity ───────────────────────────────
@@ -342,16 +374,41 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
 
   const isAskUrl = (url: string) => url.endsWith("/api/ask") || url.endsWith("/api/ask/stream");
   const ask = page.getByRole("region", { name: "Ask the Data" }).or(page.locator("section").filter({ has: page.getByRole("heading", { name: "Ask the Data" }) })).first();
-  const askQ = async (q: string) => {
+  const input = page.getByLabel("Ask a question about inventory");
+  const waitAsk = async (q: string, trigger: () => Promise<void>) => {
     const done = page.waitForResponse((r) => isAskUrl(r.url()) && r.request().method() === "POST");
-    await ask.getByRole("button", { name: q, exact: true }).first().click();
+    await trigger();
     const res = await done;
     expect(res.status(), `Ask: ${q}`).toBe(200);
     await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
   };
+  // Idle bar: sample prompts. Inside a thread the composer is for follow-ups, so later asks are typed.
+  const askPill = (q: string) => waitAsk(q, () => ask.getByRole("button", { name: q, exact: true }).first().click());
+  const askTyped = (q: string) => waitAsk(q, async () => {
+    await input.fill(q);
+    await ask.getByRole("button", { name: "Ask", exact: true }).click();
+  });
+  // Provenance (source · intent · requestId) lives in the collapsed Reasoning footer of each turn.
+  const openReasoning = async (turn: Locator) => {
+    const toggle = turn.getByRole("button", { name: /^Reasoning/ });
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  };
+
+  // Idle: 3 quiet prompts + "4 more" reveals all 7 sample questions.
+  const samples = ask.getByLabel("Sample questions");
+  const sampleButtons = samples.getByRole("button", { name: /\?$|unmet demand$/ });
+  await expect(sampleButtons).toHaveCount(3);
+  await expect(samples.getByRole("button", { name: "What happens if SUP-04 is 10 days late on open purchase orders?" })).toHaveCount(0);
+  await samples.getByRole("button", { name: "4 more" }).click();
+  await expect(samples.getByRole("button", { name: "Fewer" })).toHaveAttribute("aria-expanded", "true");
+  await expect(sampleButtons).toHaveCount(7);
+  await expect(samples.getByRole("button", { name: "What happens if SUP-04 is 10 days late on open purchase orders?" })).toBeVisible();
 
   // (1) Stockouts in 30 days — parity with the KPI.
-  await askQ("Which products will run out in the next 30 days?");
+  await askPill("Which products will run out in the next 30 days?");
+  await expect(ask.getByLabel("Sample questions")).toHaveCount(0);
   await expect(ask.getByTestId("ask-total-count")).toHaveText(String(snapshot.stockout30dCount));
   await expect(ask.getByText("$$")).toHaveCount(0);
   await expect(ask.getByText(/\bNaN\b/)).toHaveCount(0);
@@ -368,34 +425,40 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 
-  // (2) Excess grouped by category.
-  await askQ("How much excess cash is tied up by category?");
-  await expect(ask.getByText("excess_cash", { exact: true })).toBeVisible();
-  await expect(ask.getByRole("columnheader", { name: "Category" })).toBeVisible();
+  const turns = ask.getByTestId("ask-turn");
+  await openReasoning(turns.nth(0));
+  await expect(turns.nth(0)).toContainText(/ · stockouts · req/);
+
+  // (2) Excess grouped by category (typed follow-up).
+  await askTyped("How much excess cash is tied up by category?");
+  await expect(turns).toHaveCount(2);
+  await expect(turns.nth(1).getByRole("columnheader", { name: "Category" })).toBeVisible();
   await expect(ask.getByText("$$")).toHaveCount(0);
+  await openReasoning(turns.nth(1));
+  await expect(turns.nth(1)).toContainText(/ · excess_cash · req/);
 
   // (3) Delay sensitivity for SUP-04.
-  await askQ("What happens if SUP-04 is 10 days late on open purchase orders?");
-  await expect(ask.getByText("delay_sensitivity", { exact: true })).toBeVisible();
+  await askTyped("What happens if SUP-04 is 10 days late on open purchase orders?");
+  await expect(turns).toHaveCount(3);
+  await openReasoning(turns.nth(2));
+  await expect(turns.nth(2)).toContainText(/ · delay_sensitivity · req/);
   await expect(ask.getByText(/\bNaN\b/)).toHaveCount(0);
 
   // (4) Off-topic → graceful "unsupported" (streams via /api/ask/stream inside the active thread).
-  const input = page.getByLabel("Ask a question about inventory");
-  await input.fill("What is the weather in Lisbon tomorrow?");
-  const done = page.waitForResponse((r) => isAskUrl(r.url()) && r.request().method() === "POST");
-  await ask.getByRole("button", { name: "Ask", exact: true }).click();
-  expect((await done).status()).toBe(200);
-  await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
-  await expect(ask.getByText("Try one of these", { exact: true })).toBeVisible();
-  await expect(ask.getByTestId("ask-turn")).toHaveCount(4);
+  await askTyped("What is the weather in Lisbon tomorrow?");
+  await expect(turns).toHaveCount(4);
+  // Unsupported → suggested follow-up questions, no Reasoning footer (never a fabricated answer).
+  await expect(turns.nth(3).locator("ul li button").first()).toBeVisible();
+  await expect(turns.nth(3).getByRole("button", { name: /^Reasoning/ })).toHaveCount(0);
 
-  // "New thread" clears in-memory history and collapses the briefing thread.
+  // "New thread" hides the active turns; the finished conversation stays in local History.
   await ask.getByRole("button", { name: "New thread" }).click();
-  await expect(ask.getByTestId("ask-turn")).toHaveCount(0);
+  await expect(turns).toHaveCount(0);
+  await expect(ask.getByRole("button", { name: "Conversation history" })).toContainText("1");
 
   // (5) Conversational identity offline → warm intro with NO empty "No matching rows" box.
-  await input.fill("who are you?");
   const introDone = page.waitForResponse((r) => r.url().endsWith("/api/ask/stream") && r.request().method() === "POST");
+  await input.fill("who are you?");
   await ask.getByRole("button", { name: "Ask", exact: true }).click();
   expect((await introDone).status()).toBe(200);
   await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
@@ -407,7 +470,7 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   const inputBox = await input.boundingBox();
   expect(turnBox && inputBox && inputBox.y > turnBox.y).toBe(true);
 
-  // Ask thread persists across /suppliers navigation in the same tab (sessionStorage, zero server storage).
+  // Ask thread persists across /suppliers navigation (browser localStorage, zero server storage).
   await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Suppliers" }).click();
   await expect(page).toHaveURL(/\/suppliers/);
   await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Morning Cockpit" }).click();
@@ -433,6 +496,12 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await expect(page.locator("#meridian-glossary")).toContainText("Stock Keeping Unit");
   await expect(page.locator("#meridian-glossary")).toContainText("Direct-to-Consumer");
   await expect(page.locator("#meridian-glossary")).toContainText("Supplier Code");
+  // 24 unique terms, sorted A–Z.
+  const terms = (await page.locator("#meridian-glossary dt > span:first-child").allInnerTexts()).map((t) => t.trim());
+  expect(terms).toHaveLength(24);
+  expect(new Set(terms.map((t) => t.toLowerCase())).size).toBe(24);
+  const sorted = [...terms].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base", numeric: true }));
+  expect(terms).toEqual(sorted);
   await page.locator("#meridian-glossary").scrollIntoViewIfNeeded();
   await shot(page, "live-glossary-1440.png");
   await glossaryBtn.click();
@@ -450,6 +519,89 @@ test("6m · Ask the Data focused check on mobile (1 ask)", async ({ page, baseUR
   await expectNoHorizontalOverflow(page);
 });
 
+// ─────────────────────────────── 12. Ask history & bottom-pinned scroll ───────────────────────────────
+
+const ASK_HISTORY_PREFIX = "meridian.ask.history.v2:";
+
+async function storedAskHistoryKeys(page: Page): Promise<string[]> {
+  return page.evaluate((prefix) => Object.keys(window.localStorage).filter((k) => k.startsWith(prefix)), ASK_HISTORY_PREFIX);
+}
+
+test("12 · Ask stays pinned to the bottom and keeps local ChatGPT-style history (desktop: 1 ask)", async ({ page, baseURL }) => {
+  test.skip(!isDesktop(test.info()), "Ask budget: history journey runs on desktop only");
+  await gotoCockpit(page, baseURL);
+  const ask = page.locator("section").filter({ has: page.getByRole("heading", { name: "Ask the Data" }) }).first();
+  const turns = ask.getByTestId("ask-turn");
+  const historyBtn = ask.getByRole("button", { name: "Conversation history" });
+  const question = "Which products will run out in the next 30 days?";
+  await expect(historyBtn).toHaveCount(0);
+
+  const done = page.waitForResponse((r) => (r.url().endsWith("/api/ask") || r.url().endsWith("/api/ask/stream")) && r.request().method() === "POST");
+  await ask.getByRole("button", { name: question, exact: true }).click();
+  expect((await done).status()).toBe(200);
+  await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
+  await expect(turns).toHaveCount(1);
+
+  // 20-row stockout table overflows the thread, which stays glued to the bottom; composer stays in view.
+  await expect(turns.first().locator("table tbody tr")).toHaveCount(20);
+  const thread = ask.getByTestId("ask-thread");
+  await expect.poll(() => thread.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  await expect.poll(() => thread.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(4);
+  await expect
+    .poll(() => page.locator("#ask-input").evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      return r.top >= 0 && r.bottom <= window.innerHeight;
+    }))
+    .toBe(true);
+
+  // New thread hides the active turns but keeps the conversation in History.
+  await ask.getByRole("button", { name: "New thread" }).click();
+  await expect(turns).toHaveCount(0);
+  await expect(historyBtn).toContainText("History");
+  await expect(historyBtn).toContainText("1");
+
+  // Reopen from History restores the conversation.
+  await historyBtn.click();
+  const menu = page.getByRole("dialog", { name: "Saved conversations" });
+  await expect(menu).toBeVisible();
+  await menu.getByRole("button", { name: new RegExp(`^${question.replace(/[?]/g, "\\?")}`) }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(turns).toHaveCount(1);
+  await expect(turns.first()).toContainText(question);
+
+  // Persists across client navigation and a full reload (localStorage, scoped to the signed-in user).
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Suppliers" }).click();
+  await expect(page).toHaveURL(/\/suppliers/);
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Morning Cockpit" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(turns).toHaveCount(1);
+  await page.reload();
+  await expect(turns).toHaveCount(1);
+  await expect(turns.first()).toContainText(question);
+  const keys = await storedAskHistoryKeys(page);
+  expect(keys).toHaveLength(1);
+  const saved = await page.evaluate((k) => window.localStorage.getItem(k), keys[0] ?? "");
+  expect(saved).toBeTruthy();
+
+  // Delete the conversation: thread and History disappear, storage is emptied.
+  await historyBtn.click();
+  await menu.getByRole("button", { name: `Delete conversation: ${question}` }).click();
+  await expect(turns).toHaveCount(0);
+  await expect(historyBtn).toHaveCount(0);
+  await expect.poll(() => storedAskHistoryKeys(page)).toEqual([]);
+
+  // Restore the saved snapshot (no extra ask), then sign out: every stored conversation is cleared.
+  await page.evaluate(([k, v]) => window.localStorage.setItem(k ?? "", v ?? ""), [keys[0], saved]);
+  await page.reload();
+  await expect(historyBtn).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  expect(await storedAskHistoryKeys(page)).toEqual([]);
+  await gotoCockpit(page, baseURL);
+  await expect(historyBtn).toHaveCount(0);
+  await expect(turns).toHaveCount(0);
+});
+
 // ─────────────────────────────── 7. Suppliers ───────────────────────────────
 
 test("7 · /suppliers lists all 15 suppliers with n/d OTD and overdue PO detail", async ({ page, baseURL }, info) => {
@@ -461,22 +613,24 @@ test("7 · /suppliers lists all 15 suppliers with n/d OTD and overdue PO detail"
   await expect(deepRow).toHaveAttribute("data-highlighted", "true");
   await expect(deepRow.getByRole("button", { expanded: true })).toBeVisible();
   await expect(page.getByTestId("supplier-overdue-SUP-04")).toBeVisible();
-  await expect(page.getByTestId("supplier-overdue-SUP-04")).toContainText(/days late/);
+  await expect(page.getByTestId("supplier-overdue-SUP-04")).toContainText(/\d+d late/);
 
   await page.goto("/suppliers");
   await expect(page.getByRole("heading", { name: "Suppliers", level: 1 })).toBeVisible();
 
-  const table = page.locator("table").filter({ has: page.getByRole("columnheader", { name: "OTD (n/d)" }) });
+  const table = page.locator("table").filter({ has: page.getByRole("columnheader", { name: "OTD", exact: true }) });
   const supplierRows = table.locator("tbody > tr").filter({ hasText: /SUP-\d{2}/ });
   await expect(supplierRows).toHaveCount(15);
   for (const text of await supplierRows.allInnerTexts()) expect(text).toMatch(/(\d+%|N\/A) \(\d+\/\d+\)/);
 
-  const expandable = table.locator('button[aria-expanded="false"]').first();
+  const code = await table.locator("tr[data-supplier]").filter({ has: page.locator('button[aria-expanded="false"]') }).first().getAttribute("data-supplier");
+  const expandable = table.locator(`tr[data-supplier="${code}"] button[aria-expanded]`);
   await expandable.click();
-  await expect(table.getByText("Overdue PO lines · original promise vs confirmed ETA")).toBeVisible();
+  await expect(expandable).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByTestId(`supplier-overdue-${code}`)).toBeVisible();
   const poTable = table.locator("table").filter({ has: page.getByRole("columnheader", { name: "Original promise" }) }).first();
   await expect(poTable.getByRole("columnheader", { name: "Confirmed ETA" })).toBeVisible();
-  await expect(poTable.locator("tbody tr").first()).toContainText(/days late/);
+  await expect(poTable.locator("tbody tr").first()).toContainText(/\d+d late/);
 
   if (isDesktop(info)) await shot(page, "live-suppliers-1440.png");
   else await expectNoHorizontalOverflow(page);
@@ -495,6 +649,10 @@ test("8 · SKU permalinks render and unknown SKUs 404", async ({ page, baseURL }
 
   // Rationale renders formatted USD, never raw cents.
   const rationale = page.getByTestId("recommendation-rationale");
+  await expect(rationale).toBeHidden(); // behind the collapsed "Why" disclosure
+  await page.locator("summary").filter({ hasText: /^\s*Why\s*$/ }).click();
+  await expect(rationale).toBeVisible();
+  expect(await rationale.locator("li").count()).toBeGreaterThan(0);
   await expect(rationale).not.toContainText("cents");
   await expect(rationale).toContainText("$32,553.28");
 
@@ -505,8 +663,8 @@ test("8 · SKU permalinks render and unknown SKUs 404", async ({ page, baseURL }
   await page.getByRole("button", { name: "+7d" }).click();
   await sim;
   const delta = page.getByTestId("simulation-delta");
-  await expect(delta).toContainText("Simulated Day 9");
-  await expect(delta).toContainText(/30d exposure \$27,981 → \$10,040/);
+  await expect(delta).toContainText("Deficit Day 9 → Day 9");
+  await expect(delta).toContainText(/Exposure \$27,981 → \$10,040/);
   await expect(page.getByTestId("simulation-selected-option")).toHaveText("Order SUP-02 · standard · Day 17");
 
   const missing = await page.goto("/skus/SKU-DOES-NOT-EXIST");

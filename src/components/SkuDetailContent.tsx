@@ -17,7 +17,7 @@ import {
   REASON_LABELS,
 } from "@/lib/format";
 import { BalanceForecastChart } from "./BalanceForecastChart";
-import { ActionPill, buttonClass, ChannelPill, cx, ErrorBanner, inputClass, ReasonBadge, Stat, Tag } from "./ui";
+import { ActionPill, buttonClass, cx, ErrorBanner, inputClass, REASON_TONE, Stat, Tag } from "./ui";
 
 export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuDetailDto; headingLevel?: "h1" | "h2" }) {
   const s = detail.summary;
@@ -27,7 +27,7 @@ export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuD
     <div className="space-y-6">
       <DetailHeader detail={detail} headingLevel={headingLevel} />
 
-      <Section title="Projected balance B(t)" eyebrow={`Next ${detail.dailyBalance.length} days · receipts post before demand`}>
+      <Section title="Projected balance" meta={`${detail.dailyBalance.length} days`}>
         <BalanceForecastChart
           points={detail.dailyBalance}
           firstDeficitDay={s.firstDeficitDay}
@@ -36,21 +36,21 @@ export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuD
         />
       </Section>
 
-      <Section title="Supplier trade-offs & what-if" eyebrow={`All approved sources · comparison horizon K = ${detail.comparisonHorizonDays} days`}>
+      <Section title="Suppliers & what-if" meta={`K = ${detail.comparisonHorizonDays}d`}>
         <Simulator detail={detail} onResult={setSim} />
         <SupplierMatrix options={sim?.supplierOptions ?? detail.supplierOptions} selectedId={sim?.selectedOption?.optionId ?? null} comparisonHorizonDays={detail.comparisonHorizonDays} />
       </Section>
 
-      <Section title="Demand by channel" eyebrow="Forecast method, margin & recent history">
+      <Collapsible title="Demand & forecast by channel">
         <ChannelBreakdown detail={detail} />
         <DemandBars history={detail.recentHistory} />
-      </Section>
+      </Collapsible>
 
-      <Section title="Open purchase orders" eyebrow={`${detail.openPoLines.length} open line${detail.openPoLines.length === 1 ? "" : "s"} · remaining = ordered − received`}>
+      <Section title="Open purchase orders" meta={`${detail.openPoLines.length} line${detail.openPoLines.length === 1 ? "" : "s"}`}>
         <PoTable lines={detail.openPoLines} />
         {detail.cancellableInboundUnits > 0 ? (
           <p className="tabular-nums mt-2 text-[12px] text-excess">
-            Cancellable / reducible open inbound: {formatUnits(detail.cancellableInboundUnits)} units ({formatCurrencyCents(detail.cancellableInboundValueCents)} at PO cost) — reported separately from excess.
+            Cancellable inbound: {formatUnits(detail.cancellableInboundUnits)} u · {formatCurrencyCents(detail.cancellableInboundValueCents)} at PO cost
           </p>
         ) : null}
       </Section>
@@ -60,15 +60,28 @@ export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuD
   );
 }
 
-function Section({ title, eyebrow, children }: { title: string; eyebrow?: string; children: ReactNode }) {
+function Section({ title, meta, children }: { title: string; meta?: string; children: ReactNode }) {
   return (
-    <section className="border-t border-hairline pt-4">
-      <div className="mb-3">
-        {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
+    <section className="border-t border-hairline pt-5">
+      <div className="mb-3 flex items-baseline justify-between gap-3">
         <h3 className="font-display text-[17px] font-semibold text-ink">{title}</h3>
+        {meta ? <span className="tabular-nums text-[12px] text-ink-3">{meta}</span> : null}
       </div>
       {children}
     </section>
+  );
+}
+
+/** Progressive disclosure for audit math: closed by default, one quiet entry point. */
+function Collapsible({ title, children, className }: { title: ReactNode; children: ReactNode; className?: string }) {
+  return (
+    <details className={cx("group border-t border-hairline pt-4", className)}>
+      <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[13px] font-medium text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+        <ChevronRight size={14} aria-hidden className="transition-transform group-open:rotate-90" />
+        {title}
+      </summary>
+      <div className="mt-3">{children}</div>
+    </details>
   );
 }
 
@@ -84,54 +97,97 @@ function DetailHeader({ detail, headingLevel }: { detail: SkuDetailDto; headingL
           ? "border-excess/30 bg-excess-soft"
           : "border-healthy/30 bg-healthy-soft";
 
+  const tone = REASON_TONE[s.primaryReason];
+  const channel = s.primaryChannel === "dtc" ? "DTC" : s.primaryChannel === "retail" ? "Retail" : "Balanced";
+  const belowRop = detail.inventoryPositionUnits <= s.reorderPointUnits;
+  const showExposure = s.exposure30dCents > 0;
+
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
       <div>
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="font-mono text-[12px] font-semibold text-ink-2">{s.sku}</span>
-          <ReasonBadge reason={s.primaryReason} />
-          <ChannelPill channel={s.primaryChannel} />
-          <Tag>{s.categoryLabel}</Tag>
-          {s.isPinnedScenario ? <Tag tone="brand">Pinned scenario</Tag> : null}
-        </div>
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-ink-3">
+          <span className="font-mono font-semibold text-ink-2">{s.sku}</span>
+          <span aria-hidden>·</span>
+          <span className={cx("inline-flex items-center gap-1.5 font-medium", tone.text)}>
+            <span aria-hidden className={cx("h-1.5 w-1.5 rounded-full", tone.dot)} />
+            {REASON_LABELS[s.primaryReason]}
+          </span>
+          <span aria-hidden>·</span>
+          <span>{s.categoryLabel} · {channel}</span>
+          {s.isPinnedScenario ? <span className="text-brand">· Pinned scenario</span> : null}
+        </p>
         <H className="font-display mt-1.5 text-[24px] font-semibold leading-tight text-ink">{s.name}</H>
-        <p className="mt-1 max-w-3xl text-[13px] text-ink-2">{detail.description}</p>
+        <p className="mt-1 max-w-3xl text-[13px] text-ink-3">{detail.description}</p>
       </div>
 
-      <div className={cx("rounded-[3px] border px-4 py-3", bannerTone)}>
+      <div className={cx("rounded-xl border px-4 py-3.5", bannerTone)}>
         <div className="flex flex-wrap items-center gap-2">
-          <span className="eyebrow">Recommendation</span>
           <ActionPill action={s.recommendedAction} />
-          {s.actionDeadlineDate ? <span className="tabular-nums text-[12px] text-ink-2">by {formatShortDate(s.actionDeadlineDate)}</span> : null}
+          {s.actionDeadlineDate ? <span className="tabular-nums text-[12.5px] text-ink-2">by <strong className="font-semibold text-ink">{formatShortDate(s.actionDeadlineDate)}</strong></span> : null}
         </div>
-        <p className="font-display mt-1 text-[17px] font-semibold text-ink">{detail.recommendationHeadline}</p>
-        <ul className="mt-2 space-y-1 text-[13px] text-ink-2" data-testid="recommendation-rationale">
-          {detail.recommendationRationale.map((r) => (
-            <li key={r} className="flex gap-2">
-              <span aria-hidden className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-ink-3" />
-              <span className="tabular-nums">{r}</span>
-            </li>
-          ))}
-        </ul>
+        <p className="font-display mt-1.5 text-[17px] font-semibold leading-snug text-ink">{detail.recommendationHeadline}</p>
+        {detail.recommendationRationale.length > 0 ? (
+          <details className="group mt-2">
+            <summary className="inline-flex cursor-pointer list-none items-center gap-1 text-[12.5px] font-medium text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+              <ChevronRight size={13} aria-hidden className="transition-transform group-open:rotate-90" /> Why
+            </summary>
+            <ul className="mt-1.5 space-y-1 text-[13px] text-ink-2" data-testid="recommendation-rationale">
+              {detail.recommendationRationale.map((r) => (
+                <li key={r} className="flex gap-2">
+                  <span aria-hidden className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-ink-3" />
+                  <span className="tabular-nums">{r}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
       </div>
 
-      <dl className="grid grid-cols-2 gap-x-5 gap-y-3 sm:grid-cols-4 lg:grid-cols-8">
-        <Stat label="Available" value={formatUnits(s.availableUnits)} sub={`${formatUnits(s.onHandUnits)} on hand · ${formatUnits(s.reservedUnits)} rsv`} />
-        <Stat label="Firm inbound" value={formatUnits(s.firmInboundUnits)} sub="units" />
-        <Stat label="Uncertain overdue" value={formatUnits(s.uncertainOverdueUnits)} sub="excluded from B(t)" tone={s.uncertainOverdueUnits > 0 ? "warning" : undefined} />
-        <Stat label="Inv. position" value={formatUnits(detail.inventoryPositionUnits)} sub="A + firm inbound" />
-        <Stat label="Reorder point" value={formatUnits(s.reorderPointUnits)} sub={detail.inventoryPositionUnits <= s.reorderPointUnits ? "Position ≤ ROP" : "Position > ROP"} tone={detail.inventoryPositionUnits <= s.reorderPointUnits ? "warning" : undefined} />
-        <Stat label="Safety stock" value={formatUnits(s.safetyStockUnits)} sub="95% CSL, z = 1.645" />
-        <Stat label="Days of supply" value={formatDos(s.daysOfSupply)} sub={`${formatDecimal(s.trailing28dDailyUnits)} u/day trailing 28d`} />
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-5">
+        <Stat label="Available" value={formatUnits(s.availableUnits)} />
+        <Stat label="Firm inbound" value={formatUnits(s.firmInboundUnits)} />
+        <Stat label="Reorder point" value={formatUnits(s.reorderPointUnits)} sub={belowRop ? "Position at or below" : undefined} tone={belowRop ? "warning" : undefined} />
+        <Stat label="Days of supply" value={formatDos(s.daysOfSupply)} tone={s.daysOfSupply !== null && s.daysOfSupply < 14 ? "critical" : undefined} />
         <Stat
-          label={s.exposure30dCents > 0 ? "30d contrib. exposure" : "Excess at std cost"}
-          value={s.exposure30dCents > 0 ? formatCurrencyCents(s.exposure30dCents) : formatCurrencyCents(s.excessValueCents)}
-          sub={s.exposure30dCents > 0 ? "potential sensitivity" : `${formatUnits(s.excessUnits)} excess units`}
-          tone={s.exposure30dCents > 0 ? "critical" : s.excessValueCents > 0 ? "excess" : undefined}
+          label={showExposure ? "Exposure · 30d" : "Excess"}
+          value={formatCurrencyCents(showExposure ? s.exposure30dCents : s.excessValueCents)}
+          tone={showExposure ? "critical" : s.excessValueCents > 0 ? "excess" : undefined}
         />
       </dl>
+      {s.uncertainOverdueUnits > 0 ? (
+        <p className="tabular-nums -mt-2 flex items-center gap-1.5 text-[12px] text-warning">
+          <AlertTriangle size={12} aria-hidden /> {formatUnits(s.uncertainOverdueUnits)} u uncertain overdue, not counted in the balance
+        </p>
+      ) : null}
 
-      <ScoreBar detail={detail} />
+      <details className="group rounded-lg border border-hairline px-3 py-2.5">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 text-[12.5px] text-ink-2 hover:text-ink [&::-webkit-details-marker]:hidden">
+          <ChevronRight size={13} aria-hidden className="transition-transform group-open:rotate-90" />
+          Priority score <span className="tabular-nums font-display text-[16px] font-semibold text-ink">{s.priorityScoreRounded}</span>
+          <span className="text-ink-3">· stock math</span>
+        </summary>
+        <div className="mt-3 space-y-3">
+          <ScoreBar detail={detail} />
+          <dl className="tabular-nums grid grid-cols-2 gap-x-6 gap-y-1 text-[12px] sm:grid-cols-3">
+            <MathRow label="On hand" value={`${formatUnits(s.onHandUnits)} u`} />
+            <MathRow label="Reserved" value={`${formatUnits(s.reservedUnits)} u`} />
+            <MathRow label="Position (A + inbound)" value={`${formatUnits(detail.inventoryPositionUnits)} u`} />
+            <MathRow label="Safety stock (95%, z 1.645)" value={`${formatUnits(s.safetyStockUnits)} u`} />
+            <MathRow label="Trailing 28d" value={`${formatDecimal(s.trailing28dDailyUnits)} u/day`} />
+            <MathRow label="Uncertain overdue" value={`${formatUnits(s.uncertainOverdueUnits)} u`} />
+            {s.excessUnits > 0 ? <MathRow label="Excess units" value={`${formatUnits(s.excessUnits)} u`} /> : null}
+          </dl>
+        </div>
+      </details>
+    </div>
+  );
+}
+
+function MathRow({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex justify-between gap-3 border-b border-hairline/70 py-1">
+      <dt className="text-ink-3">{label}</dt>
+      <dd className="text-ink">{value}</dd>
     </div>
   );
 }
@@ -145,14 +201,8 @@ function ScoreBar({ detail }: { detail: SkuDetailDto }) {
     { key: "rop_trigger", label: "ROP r", value: b.ropComponent, color: "bg-rop" },
   ] as const;
   return (
-    <div className="rounded-[3px] border border-hairline bg-subtle/60 px-3 py-2.5">
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <p className="text-[12px] text-ink-2">
-          <span className="font-semibold text-ink">Priority score </span>
-          <span className="tabular-nums font-display text-[18px] font-semibold text-ink">{detail.summary.priorityScoreRounded}</span>
-          <span className="text-ink-3"> = 100 × max(s, x, l, r) · winning: {REASON_LABELS[b.winningReason]}</span>
-        </p>
-      </div>
+    <div>
+      <p className="text-[12px] text-ink-3">100 × max(s, x, l, r) · driven by {REASON_LABELS[b.winningReason]}</p>
       <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-4">
         {parts.map((p) => (
           <div key={p.key}>
@@ -255,11 +305,11 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
   const exposureDelta = result ? result.simulatedExposure30dCents - result.baselineExposure30dCents : 0;
 
   return (
-    <div className="mb-4 rounded-[3px] border border-hairline bg-subtle/50 p-3">
+    <div className="mb-4 rounded-xl bg-subtle/60 p-3.5">
       <div className="flex flex-wrap items-end gap-x-5 gap-y-3">
         <fieldset>
           <legend className="mb-1 text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">Shipping mode</legend>
-          <div className="inline-flex rounded-[3px] border border-hairline bg-card p-0.5">
+          <div className="inline-flex rounded-lg border border-hairline bg-card p-0.5">
             {(["standard", "expedite"] as const).map((m) => (
               <button
                 key={m}
@@ -268,7 +318,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
                 disabled={m === "expedite" && !expediteAvailable}
                 onClick={() => setMode(m)}
                 title={m === "expedite" ? expediteTitle : undefined}
-                className={cx("rounded-[2px] px-2.5 py-1 text-[12px] font-medium capitalize disabled:opacity-40", mode === m ? "bg-brand text-white" : "text-ink-2 hover:text-ink")}
+                className={cx("rounded-md px-2.5 py-1 text-[12px] font-medium capitalize disabled:opacity-40", mode === m ? "bg-brand text-white" : "text-ink-2 hover:text-ink")}
               >
                 {m}
               </button>
@@ -279,7 +329,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
 
         <div>
           <label htmlFor={`delay-${sku}`} className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
-            Extra supplier delay
+            Extra delay
           </label>
           <div className="flex items-center gap-2">
             <input id={`delay-${sku}`} type="range" min={0} max={60} step={1} value={delay} onChange={(e) => setDelay(Number(e.target.value))} className="w-32" aria-valuetext={`${delay} days`} />
@@ -295,7 +345,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
             <span className="text-[12px] text-ink-3">days</span>
             <div className="flex gap-1">
               {[0, 7, 14].map((d) => (
-                <button key={d} type="button" onClick={() => setDelay(d)} aria-pressed={delay === d} className={cx("tabular-nums rounded-sm border px-1.5 py-0.5 text-[11px]", delay === d ? "border-brand bg-brand-soft text-brand" : "border-hairline bg-card text-ink-2")}>
+                <button key={d} type="button" onClick={() => setDelay(d)} aria-pressed={delay === d} className={cx("tabular-nums rounded-md border px-1.5 py-0.5 text-[11px]", delay === d ? "border-brand bg-brand-soft text-brand" : "border-hairline bg-card text-ink-2")}>
                   {d === 0 ? "0d" : `+${d}d`}
                 </button>
               ))}
@@ -337,7 +387,7 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
 
         <div>
           <label htmlFor={`qty-${sku}`} className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
-            Override order qty
+            Order qty
           </label>
           <input
             id={`qty-${sku}`}
@@ -359,12 +409,12 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
         {offersConditionalReplacement ? (
           <label className="inline-flex h-8 items-center gap-1.5 text-[12px] text-ink-2">
             <input type="checkbox" checked={includeReplacement} onChange={(e) => setIncludeReplacement(e.target.checked)} className="h-3.5 w-3.5 accent-brand" />
-            Include conditional replacement order
+            Add replacement order
           </label>
         ) : null}
 
         <button type="button" onClick={reset} disabled={isBaseline && !error && delayScope === "both"} className={buttonClass.ghost}>
-          <RotateCcw size={14} aria-hidden /> Reset simulation
+          <RotateCcw size={14} aria-hidden /> Reset
         </button>
       </div>
 
@@ -372,17 +422,17 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
         {error ? (
           <ErrorBanner message={error} onRetry={() => { setError(null); setAttempt((a) => a + 1); }} />
         ) : isBaseline ? (
-          <span className="text-ink-3">Baseline shown. Adjust mode, delay, supplier or quantity to compare outcomes.</span>
+          <span className="text-ink-3">Baseline. Change any input to compare.</span>
         ) : pending && !result ? (
           <span role="status" className="inline-flex items-center gap-1.5 text-ink-3"><Loader2 size={13} aria-hidden className="animate-spin" /> Simulating…</span>
         ) : result ? (
           <span className={cx("tabular-nums text-ink transition-opacity", pending && "opacity-60")} data-testid="simulation-delta">
             {pending ? <Loader2 size={13} aria-label="Updating simulation" className="mr-1 inline animate-spin align-[-2px]" /> : null}
-            Baseline deficit <strong>{result.baselineFirstDeficitDay ? `Day ${result.baselineFirstDeficitDay}` : "none"}</strong>
+            Deficit <strong>{result.baselineFirstDeficitDay ? `Day ${result.baselineFirstDeficitDay}` : "none"}</strong>
             <span className="text-ink-3"> → </span>
-            Simulated <strong className={cx(result.simulatedFirstDeficitDay !== result.baselineFirstDeficitDay && "text-warning")}>{result.simulatedFirstDeficitDay ? `Day ${result.simulatedFirstDeficitDay}` : "none"}</strong>
+<strong className={cx(result.simulatedFirstDeficitDay !== result.baselineFirstDeficitDay && "text-warning")}>{result.simulatedFirstDeficitDay ? `Day ${result.simulatedFirstDeficitDay}` : "none"}</strong>
             <span className="mx-2 text-hairline">|</span>
-            30d exposure {formatCurrencyCents(result.baselineExposure30dCents)} → {formatCurrencyCents(result.simulatedExposure30dCents)}{" "}
+            Exposure {formatCurrencyCents(result.baselineExposure30dCents)} → {formatCurrencyCents(result.simulatedExposure30dCents)}{" "}
             <span className={cx("font-semibold", exposureDelta > 0 ? "text-critical" : exposureDelta < 0 ? "text-healthy" : "text-ink-3")}>({formatCurrencyCents(exposureDelta, { signed: true })})</span>
             <span className="mx-2 text-hairline">|</span>
             {result.selectedOption ? (
@@ -403,10 +453,10 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
             )}
           </span>
         ) : null}
-        <span className="text-[11px] italic text-ink-3">Read-only simulation — does not modify database.</span>
+        <span className="text-[11px] text-ink-3" title="Simulations never modify the database">Read-only</span>
       </div>
       {scenarioWarning && !error ? (
-        <p role="status" data-testid="simulation-warning" className="mt-2 flex items-start gap-1.5 rounded-[3px] border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-[12px] text-ink-2">
+        <p role="status" data-testid="simulation-warning" className="mt-2 flex items-start gap-1.5 rounded-lg border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-[12px] text-ink-2">
           <AlertTriangle size={13} aria-hidden className="mt-[2px] shrink-0 text-warning" />
           <span>{scenarioWarning}</span>
         </p>
@@ -418,54 +468,57 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
 // ─────────────────────────────── Supplier matrix ───────────────────────────────
 
 function SupplierMatrix({ options, selectedId, comparisonHorizonDays }: { options: readonly SupplierOptionDto[]; selectedId: string | null; comparisonHorizonDays: number }) {
+  const [showAll, setShowAll] = useState(false);
   if (options.length === 0) return <p className="text-[13px] text-ink-3">No approved supplier options.</p>;
-  const rows: { label: string; render: (o: SupplierOptionDto) => ReactNode; hint?: string }[] = [
+  const rows: { label: string; render: (o: SupplierOptionDto) => ReactNode; hint?: string; key?: true }[] = [
     { label: "Mode · variant", render: (o) => <span className="capitalize">{o.mode} · {o.variant.replace("_", " ")}</span> },
     { label: "MOQ / pack", render: (o) => `${formatUnits(o.moqUnits)} / ${formatUnits(o.packSizeUnits)}` },
-    { label: "Raw need → order qty", render: (o) => <span><span className="text-ink-3">{formatUnits(o.rawNeedUnits)} →</span> <strong>{formatUnits(o.orderQtyUnits)}</strong> u</span> },
+    { label: "Order qty", render: (o) => <span><span className="text-ink-3">{formatUnits(o.rawNeedUnits)} →</span> <strong>{formatUnits(o.orderQtyUnits)}</strong> u</span>, key: true },
     { label: "Unit tier cost", render: (o) => formatCurrencyCents(o.tierUnitCostCents, { showCents: true }) },
     { label: "Freight", render: (o) => formatCurrencyCents(o.freightCents) },
-    { label: "Actual order cash outlay", render: (o) => <strong>{formatCurrencyCents(o.orderCashCents)}</strong>, hint: "tier cost × qty + freight" },
+    { label: "Order cash", render: (o) => <strong>{formatCurrencyCents(o.orderCashCents)}</strong>, hint: "tier cost × qty + freight", key: true },
     { label: "Carrying cost (18%/yr)", render: (o) => formatCurrencyCents(o.carryingCostCents) },
     { label: "Acq. variance vs std", render: (o) => <span className={o.acquisitionVarianceCents > 0 ? "text-warning" : undefined}>{formatCurrencyCents(o.acquisitionVarianceCents, { signed: true })}</span> },
-    { label: "Arrival", render: (o) => `${formatMonthDay(o.arrivalDate)} · Day ${o.arrivalDay}` },
-    { label: "Lead time (mean ± sd)", render: (o) => <span>{formatDecimal(o.leadTimeMeanDays)} ± {formatDecimal(o.leadTimeStdDays)} d <Tag>{LEAD_SOURCE_LABELS[o.leadTimeSource]}</Tag></span> },
+    { label: "Arrival", render: (o) => `${formatMonthDay(o.arrivalDate)} · Day ${o.arrivalDay}`, key: true },
+    { label: "Lead time (mean ± sd)", render: (o) => <span>{formatDecimal(o.leadTimeMeanDays)} ± {formatDecimal(o.leadTimeStdDays)} d <span className="text-ink-3">· {LEAD_SOURCE_LABELS[o.leadTimeSource]}</span></span> },
     { label: "OTD (n/d)", render: (o) => formatOtd(o.otdRate, o.otdNumerator, o.otdDenominator) },
     { label: "Pre-arrival unmet", render: (o) => <span className={o.preArrivalUnmetRetailUnits + o.preArrivalUnmetDtcUnits > 0 ? "text-critical" : undefined}>{formatUnits(o.preArrivalUnmetRetailUnits + o.preArrivalUnmetDtcUnits)} u <span className="text-ink-3">(R {formatUnits(o.preArrivalUnmetRetailUnits)} · D {formatUnits(o.preArrivalUnmetDtcUnits)})</span></span> },
-    { label: "Pre-arrival exposure", render: (o) => formatCurrencyCents(o.preArrivalExposureCents), hint: "through arrival day − 1 (may exceed K on long delays)" },
+    { label: "Pre-arrival exposure", render: (o) => formatCurrencyCents(o.preArrivalExposureCents), hint: "through arrival day − 1 (may exceed K on long delays)", key: true },
     { label: "Residual unmet", render: (o) => `${formatUnits(o.residualUnmetUnits)} u · ${formatCurrencyCents(o.residualExposureCents)}` },
     { label: "Post-order cover", render: (o) => (o.postOrderCoverDays === null ? "No forecast demand" : `${formatDecimal(o.postOrderCoverDays)} days`) },
     { label: "Late-arrival sensitivity", render: (o) => (o.lateSensitivityDelayDays > 0 ? `+${o.lateSensitivityDelayDays}d → +${formatUnits(o.lateSensitivityExtraUnmetUnits)} unmet (${formatCurrencyCents(o.lateSensitivityExtraExposureCents, { compact: true })})` : "—") },
-    { label: "Total decision cost", render: (o) => formatCurrencyCents(o.totalDecisionCostCents), hint: `scored within common ${comparisonHorizonDays}d horizon K` },
+    { label: "Total decision cost", render: (o) => formatCurrencyCents(o.totalDecisionCostCents), hint: `scored within common ${comparisonHorizonDays}d horizon K`, key: true },
   ];
 
+  const visibleRows = showAll ? rows : rows.filter((r) => r.key);
+
   return (
-    <div className="overflow-x-auto rounded-[3px] border border-hairline" role="region" aria-label="Supplier trade-off matrix" tabIndex={0}>
+    <div>
+    <div className="overflow-x-auto rounded-lg border border-hairline" role="region" aria-label="Supplier trade-off matrix" tabIndex={0}>
       <table className="tabular-nums w-full min-w-[560px] border-collapse text-[12px]">
         <caption className="sr-only">Side-by-side comparison of approved supplier options</caption>
         <thead>
-          <tr className="bg-subtle">
+          <tr className="bg-subtle/70">
             <th scope="col" className="sticky left-0 z-10 w-44 bg-subtle px-3 py-2 text-left text-[10.5px] font-semibold uppercase tracking-[0.05em] text-ink-3">Option</th>
             {options.map((o) => (
               <th key={o.optionId} scope="col" className={cx("min-w-[170px] border-l border-hairline px-3 py-2 text-left align-top", o.isRecommended && "bg-brand-soft", selectedId === o.optionId && "outline outline-2 -outline-offset-2 outline-warning")}>
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-mono text-[11.5px] font-semibold text-ink">{o.supplierCode}</span>
                   {o.isRecommended ? <Tag tone="brand">Recommended</Tag> : null}
-                  {o.isPrimary ? <Tag>Primary</Tag> : null}
                 </div>
-                <div className="mt-0.5 text-[12px] font-medium text-ink-2">{o.supplierName}</div>
+                <div className="mt-0.5 text-[12px] font-medium text-ink-2">{o.supplierName}{o.isPrimary ? <span className="font-normal text-ink-3"> · primary</span> : null}</div>
               </th>
             ))}
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
+          {visibleRows.map((row) => (
             <tr key={row.label} className="border-t border-hairline">
-              <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-1.5 text-left text-[11.5px] font-medium text-ink-2" title={row.hint}>
+              <th scope="row" className="sticky left-0 z-10 bg-card px-3 py-2 text-left text-[12px] font-medium text-ink-2" title={row.hint}>
                 {row.label}
               </th>
               {options.map((o) => (
-                <td key={o.optionId} className={cx("border-l border-hairline px-3 py-1.5 text-right text-ink", o.isRecommended && "bg-brand-soft/40")}>
+                <td key={o.optionId} className={cx("border-l border-hairline px-3 py-2 text-right text-ink", o.isRecommended && "bg-brand-soft/40")}>
                   {row.render(o)}
                 </td>
               ))}
@@ -482,6 +535,11 @@ function SupplierMatrix({ options, selectedId, comparisonHorizonDays }: { option
           </tr>
         </tbody>
       </table>
+    </div>
+      <button type="button" onClick={() => setShowAll((v) => !v)} aria-expanded={showAll} className="mt-2 inline-flex items-center gap-1 text-[12.5px] font-medium text-brand hover:underline hover:underline-offset-2">
+        {showAll ? <ChevronDown size={13} aria-hidden /> : <ChevronRight size={13} aria-hidden />}
+        {showAll ? "Key metrics only" : `All ${rows.length} metrics`}
+      </button>
     </div>
   );
 }
@@ -555,11 +613,11 @@ function DemandBars({ history }: { history: readonly DailyDemandHistoryPointDto[
     <figure className="mt-4">
       <figcaption className="mb-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-ink-3">
         <span>
-          Recent {history.length}-day requested units · {unmet > 0 ? <span className="text-critical">{unmet} day(s) with unmet demand (hatched)</span> : "no unmet demand"}
+          Last {history.length} days requested{unmet > 0 ? <> · <span className="text-critical">{unmet} with unmet demand</span></> : null}
         </span>
         <span className="flex gap-3">
-          <span className="flex items-center gap-1"><span aria-hidden className="h-2 w-2 bg-ink-3" />Retail (lumpy)</span>
-          <span className="flex items-center gap-1"><span aria-hidden className="h-2 w-2 bg-brand" />DTC (steady)</span>
+          <span className="flex items-center gap-1"><span aria-hidden className="h-2 w-2 rounded-sm bg-ink-3" />Retail</span>
+          <span className="flex items-center gap-1"><span aria-hidden className="h-2 w-2 rounded-sm bg-brand" />DTC</span>
         </span>
       </figcaption>
       <svg viewBox={`0 0 ${W} ${Hh}`} className="h-auto w-full" role="img" aria-label={`Daily requested units by channel from ${first?.date ?? ""} to ${last?.date ?? ""}`}>
@@ -591,10 +649,10 @@ export function PoTable({ lines, showSku = false }: { lines: readonly OpenPoLine
   const [open, setOpen] = useState<Record<string, boolean>>({});
   if (lines.length === 0) return <p className="text-[13px] text-ink-3">No open purchase order lines.</p>;
   return (
-    <div className="overflow-x-auto rounded-[3px] border border-hairline">
+    <div className="overflow-x-auto rounded-lg border border-hairline">
       <table className="tabular-nums w-full min-w-[820px] text-[12px]">
         <caption className="sr-only">Open purchase order lines with partial receipts</caption>
-        <thead className="bg-subtle text-[10.5px] uppercase tracking-[0.05em] text-ink-3">
+        <thead className="bg-subtle/70 text-[11px] uppercase tracking-[0.05em] text-ink-3">
           <tr>
             <th scope="col" className="px-2 py-1.5 text-left font-semibold">PO · line</th>
             {showSku ? <th scope="col" className="px-2 py-1.5 text-left font-semibold">SKU</th> : <th scope="col" className="px-2 py-1.5 text-left font-semibold">Supplier</th>}
@@ -642,8 +700,8 @@ function PoRow({ po, showSku, expanded, onToggle }: { po: OpenPoLineDto; showSku
         <td className={cx("whitespace-nowrap px-2 py-1.5", po.isLate && "text-warning")}>{formatShortDate(po.originalPromiseDate)}</td>
         <td className="whitespace-nowrap px-2 py-1.5">
           {po.confirmedEtaDate ? formatShortDate(po.confirmedEtaDate) : po.isUncertainOverdue ? (
-            <span className="inline-flex items-center gap-1 rounded-sm border border-critical/25 bg-critical-soft px-1.5 py-px text-[10.5px] font-medium text-critical">
-              <AlertTriangle size={11} aria-hidden /> Unconfirmed — excluded from B(t)
+            <span className="inline-flex items-center gap-1 font-medium text-critical" title="No confirmed ETA — excluded from the projected balance">
+              <AlertTriangle size={11} aria-hidden /> Unconfirmed
             </span>
           ) : <span className="text-ink-3">—</span>}
         </td>
@@ -651,16 +709,15 @@ function PoRow({ po, showSku, expanded, onToggle }: { po: OpenPoLineDto; showSku
         <td className="px-2 py-1.5 text-right">{formatUnits(po.receivedUnits)}</td>
         <td className="px-2 py-1.5 text-right font-semibold">{formatUnits(po.remainingUnits)}</td>
         <td className="px-2 py-1.5">
-          <span className="flex flex-wrap gap-1">
-            {po.isLate ? <Tag tone="warning">+{po.daysLate} days late</Tag> : <Tag tone="healthy">On schedule</Tag>}
-            {po.isCancellable ? <Tag tone="excess">Cancellable</Tag> : null}
+          <span className="whitespace-nowrap">
+            {po.isLate ? <span className="font-medium text-warning">{po.daysLate}d late</span> : <span className="text-ink-3">On time</span>}
+            {po.isCancellable ? <span className="text-excess"> · cancellable</span> : null}
           </span>
         </td>
       </tr>
       {expanded ? (
         <tr className="bg-subtle/60">
           <td colSpan={9} className="px-8 py-2">
-            <p className="eyebrow mb-1">Dated receipt history</p>
             <ul className="space-y-0.5 text-[12px]">
               {po.receipts.map((r) => (
                 <li key={r.receiptId} className="flex gap-4">
@@ -671,7 +728,7 @@ function PoRow({ po, showSku, expanded, onToggle }: { po: OpenPoLineDto; showSku
               ))}
               <li className="flex gap-4 border-t border-hairline pt-0.5 text-ink-2">
                 <span className="w-28">Remaining</span>
-                <span>{formatUnits(po.orderedUnits)} − {formatUnits(po.receivedUnits)} = <strong>{formatUnits(po.remainingUnits)}</strong> units (only remaining counts toward inbound)</span>
+                <span>{formatUnits(po.orderedUnits)} − {formatUnits(po.receivedUnits)} = <strong>{formatUnits(po.remainingUnits)}</strong> u</span>
               </li>
             </ul>
           </td>
@@ -687,7 +744,7 @@ function PolicyFooter({ detail }: { detail: SkuDetailDto }) {
     <section className="border-t border-hairline pt-3">
       <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex items-center gap-1.5 text-[12.5px] font-medium text-ink-2 hover:text-ink">
         {open ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
-        Policy assumptions · <span className="font-mono text-[11.5px]">{detail.policyVersion}</span>
+        Policy assumptions <span className="font-mono text-[11.5px] text-ink-3">{detail.policyVersion}</span>
       </button>
       {open ? (
         <ul className="mt-2 space-y-1 pl-5 text-[12.5px] text-ink-2">
