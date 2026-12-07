@@ -48,7 +48,7 @@ interface PositionedDot extends StockoutRunwayPoint {
 }
 
 const VB_W = 720;
-const VB_H = 136;
+const VB_H = 140;
 const PAD_L = 10;
 const PAD_R = 14;
 const BASE_Y = 110;
@@ -173,7 +173,7 @@ export function MorningVisuals({
               viewBox={`0 0 ${VB_W} ${VB_H}`}
               role="img"
               aria-label={`30-day stockout runway showing ${stockoutPoints.length} at-risk SKUs from Day 1 to Day 30`}
-              className="h-[132px] w-full overflow-visible"
+              className="h-[138px] w-full overflow-visible"
             >
               {/* Immediate 10-day urgency band */}
               <rect
@@ -298,9 +298,9 @@ export function MorningVisuals({
                 <text
                   key={t.day}
                   x={xForDay(t.day)}
-                  y={BASE_Y + 15}
+                  y={BASE_Y + 20}
                   textAnchor={i === 0 ? "start" : i === ticks.length - 1 ? "end" : "middle"}
-                  className="tabular-nums fill-ink-3 text-[9px]"
+                  className="tabular-nums fill-ink-2 text-[13px] font-medium"
                 >
                   {t.label}
                 </text>
