@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import {
   ArrowRight,
@@ -102,17 +102,77 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
   const [hydrated, setHydrated] = useState(false);
   const [expandedStepsByTurn, setExpandedStepsByTurn] = useState<Record<number, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
+  const sectionRef = useRef<HTMLElement>(null);
   const threadScrollRef = useRef<HTMLDivElement>(null);
-  const lastTurnRef = useRef<HTMLElement>(null);
+  const threadContentRef = useRef<HTMLDivElement>(null);
+  const composerBarRef = useRef<HTMLDivElement>(null);
+  // Keep scroll glued to the bottom while streaming & once the turn finishes unless the user scrolls up.
+  const pinnedToBottomRef = useRef(true);
+  const followViewportRef = useRef(false);
+  const settlingTurnRef = useRef(false);
+  const lastScrollTopRef = useRef(0);
+  const scrollRafRef = useRef<number | null>(null);
   // Monotonic token: only the active request may mutate its turn; reset/cancel invalidates in-flight runs.
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
+
+  const scrollThreadToBottom = useCallback((revealComposer: boolean) => {
+    const container = threadScrollRef.current;
+    if (!container || !pinnedToBottomRef.current) return;
+    container.scrollTop = container.scrollHeight;
+    lastScrollTopRef.current = container.scrollTop;
+
+    if (!revealComposer || !followViewportRef.current) return;
+    const bar = composerBarRef.current;
+    const section = sectionRef.current;
+    if (!bar || !section) return;
+    const barRect = bar.getBoundingClientRect();
+    const sectionRect = section.getBoundingClientRect();
+    if (barRect.bottom > window.innerHeight && sectionRect.top > 12) {
+      const needed = barRect.bottom - window.innerHeight + 16;
+      const maxShift = Math.max(0, sectionRect.top - 12);
+      const delta = Math.min(needed, maxShift);
+      if (delta > 0) {
+        window.scrollBy({ top: delta, behavior: "auto" });
+      }
+    }
+  }, []);
+
+  const scheduleScrollToBottom = useCallback(
+    (revealComposer: boolean, afterScroll?: () => void) => {
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+      }
+      scrollRafRef.current = requestAnimationFrame(() => {
+        scrollRafRef.current = null;
+        scrollThreadToBottom(revealComposer);
+        afterScroll?.();
+      });
+    },
+    [scrollThreadToBottom],
+  );
+
+  function handleThreadScroll() {
+    const el = threadScrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distanceFromBottom <= 32) {
+      pinnedToBottomRef.current = true;
+    } else if (el.scrollTop < lastScrollTopRef.current - 1) {
+      pinnedToBottomRef.current = false;
+      followViewportRef.current = false;
+    }
+    lastScrollTopRef.current = el.scrollTop;
+  }
 
   // Restore tab-scoped thread after navigating across /suppliers or /skus/[sku] (zero server persistence).
   useEffect(() => {
     const saved = loadAskThread(userId);
     if (saved.length > 0) {
       requestSeqRef.current = Math.max(requestSeqRef.current, ...saved.map((t) => t.id));
+      pinnedToBottomRef.current = true;
+      followViewportRef.current = false;
+      settlingTurnRef.current = true;
       setTurns(saved.map((t) => ({ id: t.id, status: "done", question: t.question, response: t.response })));
     }
     setHydrated(true);
@@ -131,29 +191,60 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
   const lastTurn = turns.at(-1);
   const lastTurnStreamTick =
     lastTurn?.status === "streaming"
-      ? `${lastTurn.id}:${lastTurn.traces.length}:${Math.floor(lastTurn.partialText.length / 80)}`
+      ? `${lastTurn.id}:${lastTurn.statusLabel}:${lastTurn.traces.length}:${lastTurn.partialText.length}`
       : "";
 
-  // While streaming, keep the live tokens in view at the bottom.
+  // Follow live status updates, tool chips, and streamed tokens at the bottom of the thread.
   useEffect(() => {
     if (!hasThread || lastTurn?.status !== "streaming") return;
-    const el = threadScrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [hasThread, lastTurn?.status, lastTurnStreamTick]);
+    scheduleScrollToBottom(true);
+  }, [hasThread, lastTurn?.status, lastTurnStreamTick, scheduleScrollToBottom]);
 
-  // Once a turn finishes, anchor the scroll to the TOP of that turn so the headline & metrics aren't scrolled past.
+  // When a turn finishes (including newly rendered Markdown or evidence tables), keep the scroll at the bottom.
   useEffect(() => {
     if (!hasThread || lastTurn?.status === "streaming") return;
-    const container = threadScrollRef.current;
-    const item = lastTurnRef.current;
-    if (container && item) {
-      container.scrollTop = Math.max(0, item.offsetTop - container.offsetTop);
+    settlingTurnRef.current = true;
+    let secondRaf: number | null = null;
+    scheduleScrollToBottom(true, () => {
+      secondRaf = requestAnimationFrame(() => {
+        scrollThreadToBottom(true);
+        settlingTurnRef.current = false;
+        followViewportRef.current = false;
+      });
+    });
+    return () => {
+      if (secondRaf !== null) cancelAnimationFrame(secondRaf);
+    };
+  }, [hasThread, lastTurn?.id, lastTurn?.status, scheduleScrollToBottom, scrollThreadToBottom]);
+
+  // Catch async layout growth (streaming lines or finished tables) without jumping when expanding Reasoning later.
+  useEffect(() => {
+    if (!hasThread || typeof ResizeObserver === "undefined") return;
+    const content = threadContentRef.current;
+    if (!content) return;
+    const observer = new ResizeObserver(() => {
+      if (!pinnedToBottomRef.current) return;
+      if (!isBusy && !settlingTurnRef.current) return;
+      scrollThreadToBottom(followViewportRef.current);
+    });
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [hasThread, isBusy, scrollThreadToBottom]);
+
+  // If the user wheels up while streaming, stop nudging the outer page viewport.
+  useEffect(() => {
+    if (!isBusy) return;
+    function onWheel(e: WheelEvent) {
+      if (e.deltaY < 0) followViewportRef.current = false;
     }
-  }, [hasThread, lastTurn?.id, lastTurn?.status]);
+    window.addEventListener("wheel", onWheel, { passive: true });
+    return () => window.removeEventListener("wheel", onWheel);
+  }, [isBusy]);
 
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
     };
   }, []);
 
@@ -161,6 +252,8 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     const text = rawQuestion.trim();
     if (text.length < 2) {
       const seq = ++requestSeqRef.current;
+      pinnedToBottomRef.current = true;
+      followViewportRef.current = true;
       setTurns((prev) => [
         ...prev,
         {
@@ -183,6 +276,8 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     const usePillFastPath = source === "pill" && history.length === 0;
     const mode: AskMode = usePillFastPath ? "sample_pill" : "auto";
 
+    pinnedToBottomRef.current = true;
+    followViewportRef.current = true;
     setQuestion("");
     setTurns((prev) => [
       ...prev.filter((turn) => turn.status !== "streaming"),
@@ -255,6 +350,8 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     requestSeqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
+    followViewportRef.current = false;
+    settlingTurnRef.current = false;
     setTurns((prev) => prev.filter((turn) => turn.status !== "streaming"));
   }
 
@@ -262,6 +359,10 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     requestSeqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
+    pinnedToBottomRef.current = true;
+    followViewportRef.current = false;
+    settlingTurnRef.current = false;
+    lastScrollTopRef.current = 0;
     clearAskThread(userId);
     setTurns([]);
     setExpandedStepsByTurn({});
@@ -351,7 +452,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
 
   // Active thread state: answers flow above; composer moves naturally to the bottom.
   return (
-    <section aria-labelledby="ask-heading" className="rounded-[3px] border border-hairline bg-card">
+    <section ref={sectionRef} aria-labelledby="ask-heading" className="rounded-[3px] border border-hairline bg-card">
       <div className="flex items-center justify-between gap-2 border-b border-hairline bg-subtle/50 px-4 py-2.5 lg:px-5">
         <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[16px] font-semibold leading-tight text-ink">
           <Sparkles size={13} aria-hidden className="text-brand" /> Ask the Data
@@ -377,60 +478,63 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
 
       <div
         ref={threadScrollRef}
-        className="relative max-h-[520px] divide-y divide-hairline overflow-y-auto bg-canvas/60 px-4 lg:px-5"
+        onScroll={handleThreadScroll}
+        data-testid="ask-thread"
+        className="relative max-h-[460px] overflow-y-auto bg-canvas/60 px-4 [overflow-anchor:none] lg:px-5"
         aria-live="polite"
       >
-        {turns.map((turn, index) => {
-          const showSteps = expandedStepsByTurn[turn.id] ?? false;
-          const isLast = index === turns.length - 1;
-          return (
-            <article key={turn.id} ref={isLast ? lastTurnRef : undefined} className="py-4" data-testid="ask-turn">
-              <div className="mb-2.5 flex items-baseline gap-2">
-                <span className="tabular-nums shrink-0 font-mono text-[10.5px] text-ink-3">
-                  {String(index + 1).padStart(2, "0")}
-                </span>
-                <p className="text-[13px] text-ink-2">
-                  <span className="font-semibold text-ink">Q:</span> {turn.question}
-                </p>
-              </div>
+        <div ref={threadContentRef} className="divide-y divide-hairline">
+          {turns.map((turn, index) => {
+            const showSteps = expandedStepsByTurn[turn.id] ?? false;
+            return (
+              <article key={turn.id} className="py-4" data-testid="ask-turn">
+                <div className="mb-2.5 flex items-baseline gap-2">
+                  <span className="tabular-nums shrink-0 font-mono text-[10.5px] text-ink-3">
+                    {String(index + 1).padStart(2, "0")}
+                  </span>
+                  <p className="text-[13px] text-ink-2">
+                    <span className="font-semibold text-ink">Q:</span> {turn.question}
+                  </p>
+                </div>
 
-              {turn.status === "streaming" ? (
-                <StreamingTurnBody
-                  statusLabel={turn.statusLabel}
-                  traces={turn.traces}
-                  partialText={turn.partialText}
-                  onOpenSku={onOpenSku}
-                />
-              ) : null}
+                {turn.status === "streaming" ? (
+                  <StreamingTurnBody
+                    statusLabel={turn.statusLabel}
+                    traces={turn.traces}
+                    partialText={turn.partialText}
+                    onOpenSku={onOpenSku}
+                  />
+                ) : null}
 
-              {turn.status === "error" ? (
-                <ErrorBanner
-                  message={turn.message}
-                  onRetry={
-                    turn.question.length >= 2
-                      ? () => void submitQuestion(turn.question, "typed")
-                      : undefined
-                  }
-                />
-              ) : null}
+                {turn.status === "error" ? (
+                  <ErrorBanner
+                    message={turn.message}
+                    onRetry={
+                      turn.question.length >= 2
+                        ? () => void submitQuestion(turn.question, "typed")
+                        : undefined
+                    }
+                  />
+                ) : null}
 
-              {turn.status === "done" ? (
-                <AskResult
-                  response={turn.response}
-                  onAsk={(q) => void submitQuestion(q, "typed")}
-                  onOpenSku={onOpenSku}
-                  showSteps={showSteps}
-                  onToggleSteps={() =>
-                    setExpandedStepsByTurn((prev) => ({ ...prev, [turn.id]: !showSteps }))
-                  }
-                />
-              ) : null}
-            </article>
-          );
-        })}
+                {turn.status === "done" ? (
+                  <AskResult
+                    response={turn.response}
+                    onAsk={(q) => void submitQuestion(q, "typed")}
+                    onOpenSku={onOpenSku}
+                    showSteps={showSteps}
+                    onToggleSteps={() =>
+                      setExpandedStepsByTurn((prev) => ({ ...prev, [turn.id]: !showSteps }))
+                    }
+                  />
+                ) : null}
+              </article>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="border-t border-hairline bg-card px-4 py-3 lg:px-5">
+      <div ref={composerBarRef} className="border-t border-hairline bg-card px-4 py-3 lg:px-5">
         {composer}
       </div>
     </section>
