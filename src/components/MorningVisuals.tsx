@@ -190,11 +190,25 @@ export function MorningVisuals({
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="runway-heading" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3 transition-colors group-hover/card:text-ink-2">
+          <h2
+            id="runway-heading"
+            className={cx(
+              "font-semibold uppercase transition-all duration-200",
+              runwayExpanded
+                ? "text-[14px] tracking-[0.07em] text-ink"
+                : "text-[11px] tracking-[0.08em] text-ink-3 group-hover/card:text-ink-2",
+            )}
+          >
             30-day stockout runway
           </h2>
           <div className="flex min-w-0 items-center gap-2.5">
-            <p className="tabular-nums truncate text-[11.5px] text-ink-2" aria-live="polite">
+            <p
+              className={cx(
+                "tabular-nums truncate text-ink-2 transition-all duration-200",
+                runwayExpanded ? "text-[14px]" : "text-[11.5px]",
+              )}
+              aria-live="polite"
+            >
               {hovered ? (
                 <>
                   <span className="font-mono font-semibold text-brand">{hovered.sku}</span>
@@ -419,10 +433,18 @@ export function MorningVisuals({
         )}
       >
         <div className="flex items-center justify-between gap-2">
-          <h2 id="cat-risk-heading" className="text-[11px] font-semibold uppercase tracking-[0.08em] text-ink-3 transition-colors group-hover/card:text-ink-2">
+          <h2
+            id="cat-risk-heading"
+            className={cx(
+              "font-semibold uppercase transition-all duration-200",
+              categoryExpanded
+                ? "text-[14px] tracking-[0.07em] text-ink"
+                : "text-[11px] tracking-[0.08em] text-ink-3 group-hover/card:text-ink-2",
+            )}
+          >
             Risk by category
           </h2>
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-3">
             {selectedCategory ? (
               <button
                 type="button"
@@ -430,17 +452,33 @@ export function MorningVisuals({
                   e.stopPropagation();
                   onSelectCategory("");
                 }}
-                className="inline-flex items-center gap-1 text-[11px] font-medium text-brand hover:underline hover:underline-offset-2"
+                className={cx(
+                  "inline-flex items-center gap-1 font-medium text-brand hover:underline hover:underline-offset-2",
+                  categoryExpanded ? "text-[13.5px]" : "text-[11px]",
+                )}
               >
-                <X size={11} aria-hidden /> Clear filter
+                <X size={categoryExpanded ? 13 : 11} aria-hidden /> Clear filter
               </button>
             ) : (
-              <div className="flex items-center gap-3 text-[11px] text-ink-3">
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-critical" aria-hidden /> Exposure
+              <div
+                className={cx(
+                  "flex items-center transition-all duration-200",
+                  categoryExpanded ? "gap-4 text-[13.5px] font-medium text-ink-2" : "gap-3 text-[11px] text-ink-3",
+                )}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cx("rounded-full bg-critical", categoryExpanded ? "h-2.5 w-2.5" : "h-2 w-2")}
+                    aria-hidden
+                  />{" "}
+                  Exposure
                 </span>
-                <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-full bg-[#8c6223]" aria-hidden /> Excess
+                <span className="inline-flex items-center gap-1.5">
+                  <span
+                    className={cx("rounded-full bg-[#8c6223]", categoryExpanded ? "h-2.5 w-2.5" : "h-2 w-2")}
+                    aria-hidden
+                  />{" "}
+                  Excess
                 </span>
               </div>
             )}
@@ -454,19 +492,19 @@ export function MorningVisuals({
                 toggleExpanded("category");
               }}
               className={cx(
-                "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-ink-3 transition-all duration-200 hover:bg-subtle hover:text-brand",
+                "inline-flex shrink-0 items-center justify-center rounded-md text-ink-3 transition-all duration-200 hover:bg-subtle hover:text-brand",
                 categoryExpanded
-                  ? "bg-brand-soft text-brand"
-                  : "opacity-45 group-hover/card:scale-105 group-hover/card:text-brand group-hover/card:opacity-100",
+                  ? "h-7 w-7 bg-brand-soft text-brand"
+                  : "h-6 w-6 opacity-45 group-hover/card:scale-105 group-hover/card:text-brand group-hover/card:opacity-100",
               )}
             >
-              {categoryExpanded ? <Minimize2 size={12} aria-hidden /> : <Maximize2 size={12} aria-hidden />}
+              {categoryExpanded ? <Minimize2 size={14} aria-hidden /> : <Maximize2 size={12} aria-hidden />}
             </button>
           </div>
         </div>
 
         <ul
-          className={cx("transition-all duration-300", categoryExpanded ? "mt-3 space-y-2" : "mt-2 space-y-1")}
+          className={cx("transition-all duration-300", categoryExpanded ? "mt-4 space-y-2.5" : "mt-2 space-y-1")}
           aria-label="Category exposure and excess breakdown"
         >
           {categoryRisk.map((cat) => {
@@ -486,7 +524,7 @@ export function MorningVisuals({
                   className={cx(
                     "group/row grid w-full items-center gap-2 rounded-lg text-left transition-all duration-200 ease-out motion-reduce:transition-none",
                     categoryExpanded
-                      ? "grid-cols-[100px_1fr_1px_1fr] px-2 py-2 sm:grid-cols-[175px_1fr_1px_1fr] sm:gap-3 sm:px-2.5"
+                      ? "grid-cols-[110px_1fr_1px_1fr] px-2.5 py-2.5 sm:grid-cols-[205px_1fr_1px_1fr] sm:gap-4 sm:px-3"
                       : "grid-cols-[96px_1fr_1px_1fr] px-1.5 py-[3px]",
                     active
                       ? "bg-brand-soft ring-1 ring-brand/40"
@@ -497,7 +535,7 @@ export function MorningVisuals({
                   <span
                     className={cx(
                       "truncate transition-colors",
-                      categoryExpanded ? "text-[13px]" : "text-[11.5px]",
+                      categoryExpanded ? "text-[13.5px] font-medium sm:text-[15.5px]" : "text-[11.5px]",
                       active ? "font-semibold text-brand" : "text-ink-2 group-hover/row:text-ink",
                     )}
                   >
@@ -505,16 +543,18 @@ export function MorningVisuals({
                   </span>
 
                   {/* Independent scale: 30d Exposure */}
-                  <div className="flex items-center gap-2">
+                  <div className={cx("flex items-center", categoryExpanded ? "gap-3" : "gap-2")}>
                     <span
                       className={cx(
-                        "tabular-nums shrink-0 text-right font-medium text-critical",
-                        categoryExpanded ? "w-[42px] text-[11.5px] sm:w-[100px] sm:text-[12.5px]" : "w-[40px] text-[11px]",
+                        "tabular-nums shrink-0 text-right text-critical",
+                        categoryExpanded
+                          ? "w-[48px] text-[13px] font-semibold sm:w-[132px] sm:text-[15px]"
+                          : "w-[40px] text-[11px] font-medium",
                       )}
                     >
                       {categoryExpanded ? (
                         <>
-                          <span className="mr-1.5 hidden text-[11px] font-normal text-ink-3 sm:inline">
+                          <span className="mr-2 hidden text-[13px] font-normal text-ink-3 sm:inline">
                             {cat.stockoutCount} risk
                           </span>
                           {cat.exposure30dCents > 0 ? formatCurrencyCents(cat.exposure30dCents, { compact: true }) : "—"}
@@ -528,7 +568,7 @@ export function MorningVisuals({
                     <div
                       className={cx(
                         "flex-1 overflow-hidden rounded-full bg-subtle transition-[height] duration-300",
-                        categoryExpanded ? "h-[11px]" : "h-[7px]",
+                        categoryExpanded ? "h-[13px]" : "h-[7px]",
                       )}
                     >
                       {expPct > 0 ? (
@@ -540,14 +580,14 @@ export function MorningVisuals({
                     </div>
                   </div>
 
-                  <span className={cx("w-px bg-hairline", categoryExpanded ? "h-5" : "h-3.5")} aria-hidden />
+                  <span className={cx("w-px bg-hairline", categoryExpanded ? "h-6" : "h-3.5")} aria-hidden />
 
                   {/* Independent scale: Excess Cash */}
-                  <div className="flex items-center gap-2">
+                  <div className={cx("flex items-center", categoryExpanded ? "gap-3" : "gap-2")}>
                     <div
                       className={cx(
                         "flex-1 overflow-hidden rounded-full bg-subtle transition-[height] duration-300",
-                        categoryExpanded ? "h-[11px]" : "h-[7px]",
+                        categoryExpanded ? "h-[13px]" : "h-[7px]",
                       )}
                     >
                       {excPct > 0 ? (
@@ -559,13 +599,15 @@ export function MorningVisuals({
                     </div>
                     <span
                       className={cx(
-                        "tabular-nums shrink-0 text-right font-medium text-excess",
-                        categoryExpanded ? "w-[44px] text-[11.5px] sm:w-[112px] sm:text-[12.5px]" : "w-[42px] text-[11px]",
+                        "tabular-nums shrink-0 text-right text-excess",
+                        categoryExpanded
+                          ? "w-[52px] text-[13px] font-semibold sm:w-[144px] sm:text-[15px]"
+                          : "w-[42px] text-[11px] font-medium",
                       )}
                     >
                       {cat.excessCashCents > 0 ? formatCurrencyCents(cat.excessCashCents, { compact: true }) : "—"}
                       {categoryExpanded ? (
-                        <span className="ml-1.5 hidden text-[11px] font-normal text-ink-3 sm:inline">
+                        <span className="ml-2 hidden text-[13px] font-normal text-ink-3 sm:inline">
                           {cat.excessCount} over
                         </span>
                       ) : null}
