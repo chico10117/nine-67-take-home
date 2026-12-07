@@ -455,7 +455,7 @@ test("8 · SKU permalinks render and unknown SKUs 404", async ({ page, baseURL }
   const delta = page.getByTestId("simulation-delta");
   await expect(delta).toContainText("Simulated Day 9");
   await expect(delta).toContainText(/30d exposure \$27,981 → \$10,040/);
-  await expect(page.getByTestId("simulation-selected-option")).toHaveText("SUP-02 · standard · Day 17");
+  await expect(page.getByTestId("simulation-selected-option")).toHaveText("Order SUP-02 · standard · Day 17");
 
   const missing = await page.goto("/skus/SKU-DOES-NOT-EXIST");
   expect(missing?.status()).toBe(404);
