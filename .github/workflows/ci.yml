@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_postgres_password
+          POSTGRES_DB: meridian_inv
+        ports:
+          - 5439:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d meridian_inv"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 12
+
+    env:
+      MIGRATION_DATABASE_URL: postgresql://postgres:ci_postgres_password@localhost:5439/meridian_inv
+      DATABASE_URL: postgresql://meridian_app:ci_app_password_2026@localhost:5439/meridian_inv
+      APP_DB_ROLE_PASSWORD: ci_app_password_2026
+      SESSION_SECRET: ci-only-deterministic-session-secret-0123456789abcdef0123456789
+      DEMO_USER_EMAIL: ci.operator@meridiangoods.example
+      DEMO_USER_PASSWORD: Ci-Test-Only-Password-2026!
+      DEMO_USER_NAME: CI Demo Operator
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      AS_OF_DATE: "2026-12-07"
+      COOKIE_SECURE: "false"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint (zero warnings)
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm run test:unit
+
+      - name: Migrate, seed, and verify database invariants
+        if: hashFiles('db/migrate.ts') != ''
+        run: npm run db:reset
+
+      - name: Integration tests against PostgreSQL
+        if: hashFiles('tests/integration/**/*.test.ts') != ''
+        run: npm run test:integration
+
+      - name: Production build
+        run: npm run build
+
+      - name: Playwright E2E smoke
+        if: hashFiles('e2e/**/*.spec.ts') != ''
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:e2e

@@ -16,7 +16,7 @@ Keep this file compact, enforceable, and deterministic. Whenever a review reveal
 - `db/` & `src/seed/` — Drizzle schema, SQL migrations, role/grant scripts, deterministic data generator, and reconciliation verifier.
 - `src/access/` — session crypto, `scrypt` password hashing, `requireSession()`, origin CSRF guard, atomic Postgres rate limiter, and sanitized audit logger.
 - `src/inventory/` — scoped SQL queries using runtime DB pool, snapshot materializer, and read-only simulation adapter calling `src/planning`.
-- `src/questions/` — deterministic local fast-path parser, bounded Anthropic `claude-haiku-5-5` intent parser, allowlisted query dispatcher calling `src/inventory`/`src/planning`, and deterministic answer presenter.
+- `src/questions/` — deterministic local fast-path parser, bounded OpenAI `gpt-6-luna` intent parser, allowlisted query dispatcher calling `src/inventory`/`src/planning`, and deterministic answer presenter.
 - `src/components/` & `src/app/` — presentation and thin route handlers. **No raw SQL in components or pages; no business math inside React components.**
 
 ## 3. Security & Data Hygiene
