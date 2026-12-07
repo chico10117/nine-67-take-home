@@ -13,7 +13,7 @@ import {
 import { addDaysIso, assertNoInvalidNumbers, evaluateProduct } from "@/planning";
 import { marginPct, readChannelEconomics } from "./economics";
 import { loadAllProductFacts } from "./facts";
-import { type InventorySql } from "./purchase-orders";
+import { readOpenPoLines, type InventorySql } from "./purchase-orders";
 
 export interface MaterializeOptions {
   tenantSlug?: string;
@@ -38,7 +38,7 @@ function recentHistory(salesHistory: readonly SalesDayFact[], asOfDate: string) 
 }
 
 async function readSummaryRollups(sql: InventorySql, tenantId: string, asOfDate: string) {
-  const [inventory, overdue, suppliers, channels] = await Promise.all([
+  const [inventory, openLines, suppliers, channels] = await Promise.all([
     sql<{ current_value: number; average_value: number }[]>`
       SELECT COALESCE(sum(i.closing_units::bigint * p.standard_cost_cents)
         FILTER (WHERE i.inv_date = ${asOfDate}::date - 1), 0)::float8 AS current_value,
@@ -48,15 +48,12 @@ async function readSummaryRollups(sql: InventorySql, tenantId: string, asOfDate:
       WHERE i.tenant_id = ${tenantId}
         AND i.inv_date >= ${asOfDate}::date - ${HISTORY_DAYS}::int AND i.inv_date < ${asOfDate}::date
     `,
-    sql<{ line_count: number; supplier_count: number }[]>`
-      SELECT count(*)::int AS line_count, count(DISTINCT supplier_id)::int AS supplier_count
-      FROM v_open_po_lines
-      WHERE tenant_id = ${tenantId} AND original_promise_date < ${asOfDate}::date
-        AND order_date < ${asOfDate}::date
-    `,
+    readOpenPoLines(sql, tenantId, asOfDate),
     sql<{ total: number }[]>`SELECT count(*)::int AS total FROM suppliers WHERE tenant_id = ${tenantId}`,
     readChannelEconomics(sql, tenantId, HISTORY_DAYS, asOfDate),
   ]);
+  const overdueLines = openLines.filter(({ line }) => line.isLate);
+  const overdueSuppliers = new Set(overdueLines.map(({ supplierId }) => supplierId));
   const annualNetSalesCents = channels.reduce((sum, channel) => sum + channel.netSalesCents, 0);
   const annualStandardCogsCents = channels.reduce((sum, channel) => sum + channel.standardCogsCents, 0);
   const averageValue = inventory[0]?.average_value ?? 0;
@@ -66,8 +63,8 @@ async function readSummaryRollups(sql: InventorySql, tenantId: string, asOfDate:
     avgDailyInventoryValueCents: Math.round(averageValue),
     annualInventoryTurns: averageValue > 0 ? annualStandardCogsCents / averageValue : 0,
     inventoryDaysOnHand: annualStandardCogsCents > 0 ? HISTORY_DAYS * averageValue / annualStandardCogsCents : 0,
-    openOverduePoLinesCount: overdue[0]?.line_count ?? 0,
-    overdueSupplierCount: overdue[0]?.supplier_count ?? 0,
+    openOverduePoLinesCount: overdueLines.length,
+    overdueSupplierCount: overdueSuppliers.size,
     annualNetSalesCents,
     annualStandardCogsCents,
     annualGrossMarginPct: marginPct(annualNetSalesCents, annualStandardCogsCents),

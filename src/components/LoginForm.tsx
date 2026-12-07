@@ -8,11 +8,19 @@ import { cx } from "./ui";
 type FieldErrors = Partial<Record<"email" | "password", string>>;
 
 /** Client-side mirror of `sanitizeNextPath`: single-slash relative paths only, never `//`, `/\\` or external URLs. */
+function isSafeRelativePath(path: string): boolean {
+  return path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\") && !path.startsWith("/login") && !/[\r\n\0]/.test(path);
+}
+
 function safeNext(raw: string | undefined): string {
-  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || /[\r\n\0]/.test(raw) || raw.startsWith("/login")) return "/";
+  if (!raw || !isSafeRelativePath(raw)) return "/";
   try {
     const url = new URL(raw, window.location.origin);
-    return url.origin === window.location.origin ? `${url.pathname}${url.search}` : "/";
+    if (url.origin !== window.location.origin) return "/";
+    // Re-validate the *serialized* destination: dot-segment normalisation (e.g. `/a/..//evil.com`)
+    // can turn a safe-looking input into a protocol-relative URL.
+    const dest = `${url.pathname}${url.search}`;
+    return isSafeRelativePath(dest) ? dest : "/";
   } catch {
     return "/";
   }

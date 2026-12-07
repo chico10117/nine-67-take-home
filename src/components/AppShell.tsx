@@ -28,15 +28,24 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const roleLabel = user.readOnly ? "Read-only" : user.role === "admin" ? "Admin" : "Operator";
 
   useEffect(() => setMenuOpen(false), [pathname]);
 
   async function handleSignOut() {
+    if (signingOut) return;
     setSigningOut(true);
-    await logout();
-    // Hard navigation: drops every bit of in-memory client state.
-    window.location.assign("/login");
+    setSignOutError(null);
+    const result = await logout();
+    if (result.ok) {
+      // Hard navigation: drops every bit of in-memory client state.
+      window.location.assign("/login");
+      return;
+    }
+    // Session may still be live — stay put and let the user retry.
+    setSignOutError(result.message);
+    setSigningOut(false);
   }
 
   const isActive = (href: string) => (href === "/" ? pathname === "/" || pathname.startsWith("/skus") : pathname.startsWith(href));
@@ -114,7 +123,20 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
                 <div className="text-[11px] text-ink-3">{user.email} · {roleLabel}</div>
               </div>
               <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline px-2.5 text-[13px] font-medium">
-                <LogOut size={14} aria-hidden /> Sign out
+                <LogOut size={14} aria-hidden /> {signingOut ? "Signing out…" : "Sign out"}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {signOutError ? (
+          <div role="alert" data-testid="signout-error" className="border-t border-critical/30 bg-critical-soft">
+            <div className="mx-auto flex max-w-[1440px] items-center gap-3 px-4 py-2 text-[12.5px] text-critical lg:px-8">
+              <span className="min-w-0 flex-1">{signOutError}</span>
+              <button type="button" onClick={handleSignOut} disabled={signingOut} className="font-medium underline underline-offset-2 disabled:opacity-60">
+                Retry
+              </button>
+              <button type="button" onClick={() => setSignOutError(null)} aria-label="Dismiss sign-out error" className="inline-flex h-6 w-6 items-center justify-center rounded-[3px] hover:bg-critical/10">
+                <X size={14} aria-hidden />
               </button>
             </div>
           </div>

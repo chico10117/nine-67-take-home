@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RotateCcw } from "lucide-react";
-import type { DailyDemandHistoryPointDto, OpenPoLineDto, ShippingMode, SimulateResponseDto, SkuDetailDto, SupplierOptionDto } from "@/contracts";
+import type { DailyDemandHistoryPointDto, OpenPoLineDto, ShippingMode, SimulateDelayScope, SimulateRequest, SimulateResponseDto, SkuDetailDto, SupplierOptionDto } from "@/contracts";
 import { describeError, simulateSku } from "@/lib/data-source";
 import {
   formatCurrencyCents,
@@ -38,7 +38,7 @@ export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuD
 
       <Section title="Supplier trade-offs & what-if" eyebrow={`All approved sources · comparison horizon K = ${detail.comparisonHorizonDays} days`}>
         <Simulator detail={detail} onResult={setSim} />
-        <SupplierMatrix options={sim?.supplierOptions ?? detail.supplierOptions} selectedId={sim?.selectedOption?.optionId ?? null} />
+        <SupplierMatrix options={sim?.supplierOptions ?? detail.supplierOptions} selectedId={sim?.selectedOption?.optionId ?? null} comparisonHorizonDays={detail.comparisonHorizonDays} />
       </Section>
 
       <Section title="Demand by channel" eyebrow="Forecast method, margin & recent history">
@@ -50,7 +50,7 @@ export function SkuDetailContent({ detail, headingLevel = "h2" }: { detail: SkuD
         <PoTable lines={detail.openPoLines} />
         {detail.cancellableInboundUnits > 0 ? (
           <p className="tabular-nums mt-2 text-[12px] text-excess">
-            Cancellable / reducible open inbound: {formatUnits(detail.cancellableInboundUnits)} units ({formatCurrencyCents(detail.cancellableInboundValueCents)} at standard cost) — reported separately from excess.
+            Cancellable / reducible open inbound: {formatUnits(detail.cancellableInboundUnits)} units ({formatCurrencyCents(detail.cancellableInboundValueCents)} at PO cost) — reported separately from excess.
           </p>
         ) : null}
       </Section>
@@ -105,7 +105,7 @@ function DetailHeader({ detail, headingLevel }: { detail: SkuDetailDto; headingL
           {s.actionDeadlineDate ? <span className="tabular-nums text-[12px] text-ink-2">by {formatShortDate(s.actionDeadlineDate)}</span> : null}
         </div>
         <p className="font-display mt-1 text-[17px] font-semibold text-ink">{detail.recommendationHeadline}</p>
-        <ul className="mt-2 space-y-1 text-[13px] text-ink-2">
+        <ul className="mt-2 space-y-1 text-[13px] text-ink-2" data-testid="recommendation-rationale">
           {detail.recommendationRationale.map((r) => (
             <li key={r} className="flex gap-2">
               <span aria-hidden className="mt-[7px] h-1 w-1 shrink-0 rounded-full bg-ink-3" />
@@ -176,6 +176,8 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
   const [mode, setMode] = useState<ShippingMode>("standard");
   const [delay, setDelay] = useState(0);
   const [supplier, setSupplier] = useState("");
+  const [delayScope, setDelayScope] = useState<SimulateDelayScope>("both");
+  const [includeReplacement, setIncludeReplacement] = useState(false);
   const [qtyText, setQtyText] = useState("");
   const [result, setResult] = useState<SimulateResponseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -183,14 +185,20 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
   const [attempt, setAttempt] = useState(0);
   const sku = detail.summary.sku;
   const suppliers = useMemo(() => [...new Map(detail.supplierOptions.map((o) => [o.supplierCode, o.supplierName])).entries()], [detail.supplierOptions]);
-  const expediteAvailable = detail.supplierOptions.some((o) => o.mode === "expedite");
+  const offersConditionalReplacement = detail.summary.recommendedAction === "confirm_or_expedite_po";
+  // Expedite is offered only when the chosen source (or any approved source for "All approved") supports it.
+  const expediteAvailable = detail.supplierOptions.some((o) => o.mode === "expedite" && (supplier === "" || o.supplierCode === supplier));
+  const expediteTitle = expediteAvailable ? undefined : supplier ? `${supplier} does not offer expedite` : "No approved source offers expedite";
   const overrideQty = useMemo(() => {
     if (qtyText.trim() === "") return null;
     const n = Number(qtyText);
     return Number.isInteger(n) && n >= 0 && n <= 1_000_000 ? n : null;
   }, [qtyText]);
   const qtyInvalid = qtyText.trim() !== "" && overrideQty === null;
-  const isBaseline = mode === "standard" && delay === 0 && supplier === "" && overrideQty === null;
+  // Delay scope only matters when a delay is applied — changing it at 0d never triggers a request.
+  const effectiveScope: SimulateDelayScope | null = delay > 0 ? delayScope : null;
+  const replacementRequested = offersConditionalReplacement && includeReplacement;
+  const isBaseline = mode === "standard" && delay === 0 && supplier === "" && overrideQty === null && !replacementRequested;
 
   useEffect(() => {
     if (isBaseline) {
@@ -202,7 +210,15 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
     let active = true;
     setPending(true);
     const t = window.setTimeout(() => {
-      simulateSku(sku, { mode, extraDelayDays: delay, ...(supplier ? { supplierCode: supplier } : {}), ...(overrideQty !== null ? { overrideOrderQtyUnits: overrideQty } : {}) })
+      const input: SimulateRequest = {
+        mode,
+        extraDelayDays: delay,
+        ...(supplier ? { supplierCode: supplier } : {}),
+        ...(effectiveScope ? { delayScope: effectiveScope } : {}),
+        ...(overrideQty !== null ? { overrideOrderQtyUnits: overrideQty } : {}),
+        ...(replacementRequested ? { includeConditionalReplacement: true } : {}),
+      };
+      simulateSku(sku, input)
         .then((r) => {
           if (!active) return;
           setResult(r);
@@ -216,15 +232,25 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
       active = false;
       window.clearTimeout(t);
     };
-  }, [sku, mode, delay, supplier, overrideQty, qtyInvalid, isBaseline, onResult, attempt]);
+  }, [sku, mode, delay, supplier, effectiveScope, overrideQty, replacementRequested, qtyInvalid, isBaseline, onResult, attempt]);
 
   function reset() {
     setMode("standard");
     setDelay(0);
+    setDelayScope("both");
     setSupplier("");
+    setIncludeReplacement(false);
     setQtyText("");
     setError(null);
   }
+
+  function changeSupplier(code: string) {
+    setSupplier(code);
+    // Switching to a standard-only source must not leave an impossible expedite request behind.
+    if (mode === "expedite" && !detail.supplierOptions.some((o) => o.mode === "expedite" && (code === "" || o.supplierCode === code))) setMode("standard");
+  }
+
+  const scenarioWarning = result?.scenarioWarning?.trim() ? result.scenarioWarning.trim() : null;
 
   const exposureDelta = result ? result.simulatedExposure30dCents - result.baselineExposure30dCents : 0;
 
@@ -241,13 +267,14 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
                 aria-pressed={mode === m}
                 disabled={m === "expedite" && !expediteAvailable}
                 onClick={() => setMode(m)}
-                title={m === "expedite" && !expediteAvailable ? "No approved source offers expedite" : undefined}
+                title={m === "expedite" ? expediteTitle : undefined}
                 className={cx("rounded-[2px] px-2.5 py-1 text-[12px] font-medium capitalize disabled:opacity-40", mode === m ? "bg-brand text-white" : "text-ink-2 hover:text-ink")}
               >
                 {m}
               </button>
             ))}
           </div>
+          {!expediteAvailable && supplier ? <p className="mt-0.5 text-[11px] text-ink-3">Standard only for {supplier}</p> : null}
         </fieldset>
 
         <div>
@@ -277,10 +304,28 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
         </div>
 
         <div>
+          <label htmlFor={`scope-${sku}`} className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+            Delay applies to
+          </label>
+          <select
+            id={`scope-${sku}`}
+            value={delayScope}
+            onChange={(e) => setDelayScope(e.target.value as SimulateDelayScope)}
+            disabled={delay === 0}
+            title={delay === 0 ? "Set an extra delay to choose where it applies" : undefined}
+            className={cx(inputClass, "disabled:opacity-50")}
+          >
+            <option value="both">POs + new order</option>
+            <option value="existing_pos">Existing POs only</option>
+            <option value="proposed_receipt">Proposed receipt only</option>
+          </select>
+        </div>
+
+        <div>
           <label htmlFor={`sup-${sku}`} className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
             Supplier
           </label>
-          <select id={`sup-${sku}`} value={supplier} onChange={(e) => setSupplier(e.target.value)} className={inputClass}>
+          <select id={`sup-${sku}`} value={supplier} onChange={(e) => changeSupplier(e.target.value)} className={inputClass}>
             <option value="">All approved</option>
             {suppliers.map(([code, name]) => (
               <option key={code} value={code}>
@@ -311,7 +356,14 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
           {qtyInvalid ? <p id={`qty-err-${sku}`} className="mt-0.5 text-[11px] text-critical">Whole units 0–1,000,000</p> : null}
         </div>
 
-        <button type="button" onClick={reset} disabled={isBaseline && !error} className={buttonClass.ghost}>
+        {offersConditionalReplacement ? (
+          <label className="inline-flex h-8 items-center gap-1.5 text-[12px] text-ink-2">
+            <input type="checkbox" checked={includeReplacement} onChange={(e) => setIncludeReplacement(e.target.checked)} className="h-3.5 w-3.5 accent-brand" />
+            Include conditional replacement order
+          </label>
+        ) : null}
+
+        <button type="button" onClick={reset} disabled={isBaseline && !error && delayScope === "both"} className={buttonClass.ghost}>
           <RotateCcw size={14} aria-hidden /> Reset simulation
         </button>
       </div>
@@ -332,18 +384,40 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
             <span className="mx-2 text-hairline">|</span>
             30d exposure {formatCurrencyCents(result.baselineExposure30dCents)} → {formatCurrencyCents(result.simulatedExposure30dCents)}{" "}
             <span className={cx("font-semibold", exposureDelta > 0 ? "text-critical" : exposureDelta < 0 ? "text-healthy" : "text-ink-3")}>({formatCurrencyCents(exposureDelta, { signed: true })})</span>
-            {result.selectedOption ? <span className="text-ink-3"> · option {result.selectedOption.supplierCode} {result.selectedOption.mode}</span> : null}
+            <span className="mx-2 text-hairline">|</span>
+            {result.selectedOption ? (
+              result.selectedOption.orderQtyUnits === 0 ? (
+                <span data-testid="simulation-selected-option">
+                  <span className="text-ink-3">Hold (0 u · </span>
+                  <strong className="font-mono text-[12px]">{result.selectedOption.supplierCode}</strong>
+                  <span className="text-ink-3">)</span>
+                </span>
+              ) : (
+                <span data-testid="simulation-selected-option">
+                  <span className="text-ink-3">Order </span>
+                  <strong className="font-mono text-[12px]">{result.selectedOption.supplierCode}</strong> · {result.selectedOption.mode} · Day {result.selectedOption.arrivalDay}
+                </span>
+              )
+            ) : (
+              <span data-testid="simulation-selected-option" className="text-ink-3">No replacement order included</span>
+            )}
           </span>
         ) : null}
         <span className="text-[11px] italic text-ink-3">Read-only simulation — does not modify database.</span>
       </div>
+      {scenarioWarning && !error ? (
+        <p role="status" data-testid="simulation-warning" className="mt-2 flex items-start gap-1.5 rounded-[3px] border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-[12px] text-ink-2">
+          <AlertTriangle size={13} aria-hidden className="mt-[2px] shrink-0 text-warning" />
+          <span>{scenarioWarning}</span>
+        </p>
+      ) : null}
     </div>
   );
 }
 
 // ─────────────────────────────── Supplier matrix ───────────────────────────────
 
-function SupplierMatrix({ options, selectedId }: { options: readonly SupplierOptionDto[]; selectedId: string | null }) {
+function SupplierMatrix({ options, selectedId, comparisonHorizonDays }: { options: readonly SupplierOptionDto[]; selectedId: string | null; comparisonHorizonDays: number }) {
   if (options.length === 0) return <p className="text-[13px] text-ink-3">No approved supplier options.</p>;
   const rows: { label: string; render: (o: SupplierOptionDto) => ReactNode; hint?: string }[] = [
     { label: "Mode · variant", render: (o) => <span className="capitalize">{o.mode} · {o.variant.replace("_", " ")}</span> },
@@ -358,11 +432,11 @@ function SupplierMatrix({ options, selectedId }: { options: readonly SupplierOpt
     { label: "Lead time (mean ± sd)", render: (o) => <span>{formatDecimal(o.leadTimeMeanDays)} ± {formatDecimal(o.leadTimeStdDays)} d <Tag>{LEAD_SOURCE_LABELS[o.leadTimeSource]}</Tag></span> },
     { label: "OTD (n/d)", render: (o) => formatOtd(o.otdRate, o.otdNumerator, o.otdDenominator) },
     { label: "Pre-arrival unmet", render: (o) => <span className={o.preArrivalUnmetRetailUnits + o.preArrivalUnmetDtcUnits > 0 ? "text-critical" : undefined}>{formatUnits(o.preArrivalUnmetRetailUnits + o.preArrivalUnmetDtcUnits)} u <span className="text-ink-3">(R {formatUnits(o.preArrivalUnmetRetailUnits)} · D {formatUnits(o.preArrivalUnmetDtcUnits)})</span></span> },
-    { label: "Pre-arrival exposure", render: (o) => formatCurrencyCents(o.preArrivalExposureCents) },
+    { label: "Pre-arrival exposure", render: (o) => formatCurrencyCents(o.preArrivalExposureCents), hint: "through arrival day − 1 (may exceed K on long delays)" },
     { label: "Residual unmet", render: (o) => `${formatUnits(o.residualUnmetUnits)} u · ${formatCurrencyCents(o.residualExposureCents)}` },
     { label: "Post-order cover", render: (o) => (o.postOrderCoverDays === null ? "No forecast demand" : `${formatDecimal(o.postOrderCoverDays)} days`) },
     { label: "Late-arrival sensitivity", render: (o) => (o.lateSensitivityDelayDays > 0 ? `+${o.lateSensitivityDelayDays}d → +${formatUnits(o.lateSensitivityExtraUnmetUnits)} unmet (${formatCurrencyCents(o.lateSensitivityExtraExposureCents, { compact: true })})` : "—") },
-    { label: "Total decision cost", render: (o) => formatCurrencyCents(o.totalDecisionCostCents), hint: "unmet exposure + freight + carrying + acq. variance" },
+    { label: "Total decision cost", render: (o) => formatCurrencyCents(o.totalDecisionCostCents), hint: `scored within common ${comparisonHorizonDays}d horizon K` },
   ];
 
   return (

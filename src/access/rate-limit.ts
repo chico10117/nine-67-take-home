@@ -9,8 +9,8 @@ export interface RateLimitPolicy {
 export const RATE_LIMIT_POLICIES = {
   /** 5 failed login attempts per account per 15 minutes (`SPEC.md` §7). */
   loginFailureAccount: { maxHits: 5, windowSeconds: 15 * 60 },
-  /** 15 failed login attempts per IP per 15 minutes (guards against distributed stuffing). */
-  loginFailureIp: { maxHits: 15, windowSeconds: 15 * 60 },
+  /** 5 failed login attempts per IP per 15 minutes (`SPEC.md` §7). */
+  loginFailureIp: { maxHits: 5, windowSeconds: 15 * 60 },
   /** 10 "Ask the Data" requests per user per minute (`SPEC.md` §7). */
   askPerUser: { maxHits: 10, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitPolicy>;
@@ -20,6 +20,7 @@ export interface RateLimitResult {
   readonly hitCount: number;
   readonly remaining: number;
   readonly retryAfterSeconds: number;
+  readonly windowStart?: string;
 }
 
 interface BucketRow {
@@ -70,13 +71,15 @@ export async function checkRateLimit(
 }
 
 interface ConsumeRow {
+  allowed: boolean;
   hit_count: number;
+  window_start: string;
   retry_after_seconds: number;
 }
 
 /**
- * Atomically increments a rate-limit bucket inside PostgreSQL using a single UPSERT.
- * Safe across concurrent requests and multiple application instances.
+ * Atomically reserves one rate-limit slot inside PostgreSQL without mutating `hit_count`
+ * when the bucket is already full (so rejected 429s never distort subsequent refunds).
  */
 export async function consumeRateLimit(
   bucketKey: string,
@@ -84,41 +87,80 @@ export async function consumeRateLimit(
   sql: Sql = getAccessSql(),
 ): Promise<RateLimitResult> {
   const rows = await sql<ConsumeRow[]>`
-    INSERT INTO public.rate_buckets (bucket_key, window_start, window_seconds, hit_count, updated_at)
-    VALUES (${bucketKey}, now(), ${policy.windowSeconds}, 1, now())
-    ON CONFLICT (bucket_key) DO UPDATE
-    SET
-      hit_count = CASE
-        WHEN public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
-        THEN 1
-        ELSE public.rate_buckets.hit_count + 1
-      END,
-      window_start = CASE
-        WHEN public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
-        THEN now()
-        ELSE public.rate_buckets.window_start
-      END,
-      window_seconds = ${policy.windowSeconds},
-      updated_at = now()
-    RETURNING
-      hit_count,
+    WITH upsert AS (
+      INSERT INTO public.rate_buckets (bucket_key, window_start, window_seconds, hit_count, updated_at)
+      VALUES (${bucketKey}, now(), ${policy.windowSeconds}, 1, now())
+      ON CONFLICT (bucket_key) DO UPDATE
+      SET
+        hit_count = CASE
+          WHEN public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
+          THEN 1
+          ELSE public.rate_buckets.hit_count + 1
+        END,
+        window_start = CASE
+          WHEN public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
+          THEN now()
+          ELSE public.rate_buckets.window_start
+        END,
+        window_seconds = ${policy.windowSeconds},
+        updated_at = now()
+      WHERE
+        public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
+        OR public.rate_buckets.hit_count < ${policy.maxHits}
+      RETURNING
+        true AS allowed,
+        hit_count,
+        window_start::text AS window_start,
+        GREATEST(
+          1,
+          CEIL(EXTRACT(EPOCH FROM (window_start + make_interval(secs => window_seconds) - now())))
+        )::int AS retry_after_seconds
+    )
+    SELECT allowed, hit_count, window_start, retry_after_seconds FROM upsert
+    UNION ALL
+    SELECT
+      false AS allowed,
+      b.hit_count,
+      b.window_start::text AS window_start,
       GREATEST(
         1,
-        CEIL(EXTRACT(EPOCH FROM (window_start + make_interval(secs => window_seconds) - now())))
+        CEIL(EXTRACT(EPOCH FROM (b.window_start + make_interval(secs => b.window_seconds) - now())))
       )::int AS retry_after_seconds
+    FROM public.rate_buckets b
+    WHERE b.bucket_key = ${bucketKey} AND NOT EXISTS (SELECT 1 FROM upsert)
+    LIMIT 1
   `;
 
   const row = rows[0];
-  const hitCount = row?.hit_count ?? 1;
+  const allowed = row?.allowed ?? false;
+  const hitCount = row?.hit_count ?? policy.maxHits;
   const retryAfterSeconds = Math.max(1, row?.retry_after_seconds ?? policy.windowSeconds);
-  const allowed = hitCount <= policy.maxHits;
 
   return {
     allowed,
     hitCount,
     remaining: Math.max(0, policy.maxHits - hitCount),
     retryAfterSeconds: allowed ? 0 : retryAfterSeconds,
+    ...(row?.window_start ? { windowStart: row.window_start } : {}),
   };
+}
+
+/**
+ * Releases one reserved slot from the issuing window (e.g. after a successful login on a
+ * shared IP bucket, or when a companion bucket rejected the request) without erasing prior failures.
+ */
+export async function releaseRateLimitHit(
+  bucketKey: string,
+  sql: Sql = getAccessSql(),
+  windowStart?: string,
+): Promise<void> {
+  // Compare as exact microsecond text so client-side JS Date parsing never truncates sub-ms precision.
+  await sql`
+    UPDATE public.rate_buckets
+    SET hit_count = GREATEST(0, hit_count - 1), updated_at = now()
+    WHERE bucket_key = ${bucketKey}
+      AND (${windowStart ?? null}::text IS NULL OR window_start::text = ${windowStart ?? null}::text)
+  `;
 }
 
 /**

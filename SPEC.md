@@ -109,7 +109,7 @@ Opening available stock `A = max(0, closing_on_hand - reserved_units)`.
   - `s = d !== null && d <= 30 ? 0.7 * (31 - d) / 30 + 0.3 * min(1, exposure_30d_cents / 2_500_000) : 0`
   - `x = min(1, excess_value_cents / 20_000_000)` *(tuned to `$200k` ≈ 4.4× avg per-SKU inventory so imminent stockouts lead the morning queue without flattening large slow movers at `100`)*
   - `l = has_overdue_line ? 0.7 * min(1, oldest_days_late / 28) + 0.3 * min(1, late_units / max(1, D(30))) : 0` *(28-day cap prevents moderate overdue POs with zero 30d deficit from clamping to `100` ahead of imminent stockouts)*
-  - `r = (inventory_position <= ROP) ? 0.25 : 0`
+  - `r = (ROP > 0 && inventory_position <= ROP) ? 0.25 : 0` *(zero-demand idle SKUs with `ROP = 0` do not trigger a false reorder point)*
   - `score = 100 * max(s, x, l, r)` (ranked by unrounded `score DESC`, then `d ASC NULLS LAST`, then `sku ASC`).
   - Winning reason = highest non-zero component; secondary flags list all other components `> 0`.
 
@@ -127,7 +127,7 @@ Opening available stock `A = max(0, closing_on_hand - reserved_units)`.
 
 ## 5. Grounded "Ask the Data" Contract (`src/contracts/ask.ts`)
 
-- **Parser model:** OpenAI **`gpt-6-luna`** (env `OPENAI_MODEL`, server-side only, `4,000ms` timeout, `max_output_tokens: 220`, input capped `≤ 1,200` tokens). Zero raw DB rows sent to the model — only the question string + allowlisted category/supplier/channel metadata.
+- **Parser model:** OpenAI **`gpt-6-luna`** (env `OPENAI_MODEL`, server-side only, `4,000ms` timeout, `max_output_tokens: 220`, input conservatively capped at `≤ 3,600` chars ≈ `≤ 1,200` tokens even at 3 chars/token). Zero raw DB rows sent to the model — only the question string + allowlisted category/supplier/channel metadata.
 - **Fast-path & fallback:** Deterministic local rule parser runs first for canonical phrasings & clickable demo pills (including `"Which products will run out in the next 30 days?"`). On missing `OPENAI_API_KEY`, timeout, HTTP error, or malformed output, local fallback still answers supported queries and shows a clear retry message for unsupported ad-hoc phrasing.
 - **Allowlisted Intents (Discriminated Zod Union — zero SQL from LLM):**
   1. `stockouts` *(Must)* — optional `days` (`1..90`, default `30`), `category`, `supplierCode`, `channel`, `groupBy` (`sku | category | supplier`), `limit` (`1..50`).

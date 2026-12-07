@@ -45,11 +45,11 @@ async function verifyRuntime(email: string, report: Report): Promise<void> {
         AND NOT has_table_privilege('public.users', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
         AND NOT has_any_column_privilege('public.users', 'INSERT, UPDATE')
         AND has_function_privilege('public.revoke_user_sessions(uuid, uuid)', 'EXECUTE') AS users_ok,
-      has_table_privilege('public.audit_logs', 'SELECT') AND has_table_privilege('public.audit_logs', 'INSERT')
-        AND NOT has_table_privilege('public.audit_logs', 'UPDATE, DELETE, TRUNCATE')
-        AND NOT has_any_column_privilege('public.audit_logs', 'UPDATE')
+      has_table_privilege('public.audit_logs', 'INSERT')
+        AND NOT has_table_privilege('public.audit_logs', 'SELECT, UPDATE, DELETE, TRUNCATE')
+        AND NOT has_any_column_privilege('public.audit_logs', 'SELECT, UPDATE')
         AND has_sequence_privilege('public.audit_logs_id_seq', 'USAGE')
-        AND has_sequence_privilege('public.audit_logs_id_seq', 'SELECT') AS audit_ok,
+        AND NOT has_sequence_privilege('public.audit_logs_id_seq', 'SELECT, UPDATE') AS audit_ok,
       has_table_privilege('public.rate_buckets', 'SELECT') AND has_table_privilege('public.rate_buckets', 'INSERT')
         AND has_table_privilege('public.rate_buckets', 'UPDATE')
         AND NOT has_table_privilege('public.rate_buckets', 'DELETE, TRUNCATE') AS rates_ok
@@ -88,6 +88,7 @@ async function verifyRuntime(email: string, report: Report): Promise<void> {
       "UPDATE products": (sp) => sp`UPDATE public.products SET sku = 'PRIVILEGE-CHECK' WHERE false`,
       "DELETE products": (sp) => sp`DELETE FROM public.products WHERE false`,
       "UPDATE users.role": (sp) => sp`UPDATE public.users SET role = 'admin' WHERE false`,
+      "SELECT audit_logs": (sp) => sp`SELECT id FROM public.audit_logs LIMIT 1`,
     };
     for (const [label, probe] of Object.entries(operations)) {
       const result = await expectDenied(tx, probe);
@@ -119,6 +120,42 @@ async function verify(): Promise<void> {
       `);
       report("Active reviewer / scrypt format", reviewer?.valid ? "valid" : "missing or invalid", reviewer?.valid === true);
       await verifyScenarios(tx, tenant.id, report);
+      const [hardening] = z.array(z.object({
+        rls_missing: z.number().int(),
+        view_invoker: z.boolean(),
+        api_roles_checked: z.number().int(),
+        api_roles_leaked: z.number().int(),
+      })).parse(await tx`
+        SELECT
+          (SELECT count(*)::int FROM pg_class c
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+           WHERE n.nspname = 'public' AND c.relkind = 'r' AND NOT c.relrowsecurity) AS rls_missing,
+          EXISTS (
+            SELECT 1 FROM pg_class c
+            JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = 'public' AND c.relname = 'v_open_po_lines' AND c.relkind = 'v'
+              AND 'security_invoker=true' = ANY(COALESCE(c.reloptions, '{}'))
+          ) AS view_invoker,
+          (SELECT count(*)::int FROM pg_roles r WHERE r.rolname IN ('anon', 'authenticated')) AS api_roles_checked,
+          (SELECT count(*)::int FROM pg_roles r
+           WHERE r.rolname IN ('anon', 'authenticated')
+             AND (
+               has_schema_privilege(r.rolname, 'public', 'USAGE')
+               OR has_function_privilege(r.rolname, 'public.revoke_user_sessions(uuid, uuid)', 'EXECUTE')
+               OR EXISTS (
+                 SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname = 'public' AND c.relkind IN ('r', 'v')
+                   AND has_table_privilege(r.rolname, c.oid, 'SELECT, INSERT, UPDATE, DELETE')
+               )
+             )) AS api_roles_leaked
+      `);
+      report(
+        "RLS / security_invoker / API role lockdown",
+        hardening
+          ? `missing=${hardening.rls_missing} invoker=${hardening.view_invoker} api_roles=${hardening.api_roles_checked} api_leaks=${hardening.api_roles_leaked}`
+          : "missing",
+        !!hardening && hardening.rls_missing === 0 && hardening.view_invoker && hardening.api_roles_leaked === 0,
+      );
     });
     await verifyRuntime(email, report);
   } finally {

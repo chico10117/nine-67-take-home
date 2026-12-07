@@ -3,7 +3,7 @@
  *
  * - Credentials come from `.env.local` / `process.env` (`DEMO_USER_EMAIL`, `DEMO_USER_PASSWORD`)
  *   and are never hardcoded or logged.
- * - `/api/ask` budget (10/min/user): 4 POSTs on desktop-chromium + 1 on mobile-chromium.
+ * - `/api/ask` budget (10/min/user): 4 POSTs on desktop-chromium + 1 on mobile-chromium (5 total).
  * - Exactly one bad-password attempt (desktop only) against a non-existent account so the demo
  *   account never locks out.
  */
@@ -135,10 +135,15 @@ async function shot(page: Page, name: string) {
 
 // ─────────────────────────────── 1. Anonymous denial ───────────────────────────────
 
-test("1 · anonymous visitors are denied on every protected page and API", async ({ page, request }) => {
+test("1 · anonymous visitors are denied on every protected page and API", async ({ page, request, baseURL }) => {
+  const expectedOrigin = new URL(baseURL ?? "http://127.0.0.1:3000").origin;
   for (const p of ["/", "/suppliers", "/skus/SKU-DTC-HERO"]) {
     await page.goto(p);
     await expect(page).toHaveURL(/\/login(\?|$)/);
+    // The redirect must stay on the app's own origin — never an attacker-controlled host.
+    const landed = new URL(page.url());
+    expect(landed.origin, `${p} redirects same-origin`).toBe(expectedOrigin);
+    expect(landed.pathname).toBe("/login");
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
   }
 
@@ -283,6 +288,10 @@ test("4 · all 200 SKUs are searchable: ordinary, healthy hold and excess stop-b
   dialog = await openRow(page, "SKU-EXC-CASH");
   await expect(dialog.getByText("$132,672").first()).toBeVisible();
   await expect(dialog.getByText("Cancellable").first()).toBeVisible();
+  // Cancellable inbound is valued at each PO line's unit cost, not standard cost.
+  const cancellable = dialog.getByText(/Cancellable \/ reducible open inbound/);
+  await expect(cancellable).toContainText("at PO cost");
+  await expect(cancellable).not.toContainText("at standard cost");
   await page.keyboard.press("Escape");
 });
 
@@ -301,8 +310,15 @@ test("5 · supplier trade-offs side by side and live read-only simulation", asyn
   const otdRow = matrix.locator("tr").filter({ hasText: "OTD (n/d)" });
   await expect(otdRow).toContainText(/(\d+%|N\/A) \(\d+\/\d+\)/);
 
-  const simResponse = page.waitForResponse((r) => r.url().includes("/api/inventory/SKU-MOQ-TRADE/simulate") && r.request().method() === "POST" && r.status() === 200);
+  // Expedite with "All approved" must stay on an expedite option (SUP-11 offers expedite).
+  await expect(dialog.getByLabel("Supplier", { exact: true })).toHaveValue("");
+  const expediteResponse = page.waitForResponse((r) => r.url().includes("/api/inventory/SKU-MOQ-TRADE/simulate") && r.request().method() === "POST" && r.status() === 200);
   await dialog.getByRole("button", { name: "expedite", exact: true }).click();
+  await expediteResponse;
+  await expect(dialog.getByRole("button", { name: "expedite", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(dialog.getByTestId("simulation-selected-option")).toHaveText(/SUP-11 · expedite · Day \d+/);
+
+  const simResponse = page.waitForResponse((r) => r.url().includes("/api/inventory/SKU-MOQ-TRADE/simulate") && r.request().method() === "POST" && r.status() === 200);
   await dialog.getByRole("button", { name: "+7d" }).click();
   await simResponse;
   const delta = dialog.getByTestId("simulation-delta");
@@ -386,6 +402,15 @@ test("6m · Ask the Data focused check on mobile (1 ask)", async ({ page, baseUR
 
 test("7 · /suppliers lists all 15 suppliers with n/d OTD and overdue PO detail", async ({ page, baseURL }, info) => {
   await apiLogin(page, baseURL);
+
+  // Deep link from Ask / cockpit expands and highlights the requested supplier.
+  await page.goto("/suppliers?supplier=SUP-04");
+  const deepRow = page.locator('tr[data-supplier="SUP-04"]');
+  await expect(deepRow).toHaveAttribute("data-highlighted", "true");
+  await expect(deepRow.getByRole("button", { expanded: true })).toBeVisible();
+  await expect(page.getByTestId("supplier-overdue-SUP-04")).toBeVisible();
+  await expect(page.getByTestId("supplier-overdue-SUP-04")).toContainText(/days late/);
+
   await page.goto("/suppliers");
   await expect(page.getByRole("heading", { name: "Suppliers", level: 1 })).toBeVisible();
 
@@ -415,6 +440,22 @@ test("8 · SKU permalinks render and unknown SKUs 404", async ({ page, baseURL }
   await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
   await expect(page.getByText("SKU-DTC-HERO").first()).toBeVisible();
   await expect(page.getByRole("region", { name: "Supplier trade-off matrix" })).toBeVisible();
+
+  // Rationale renders formatted USD, never raw cents.
+  const rationale = page.getByTestId("recommendation-rationale");
+  await expect(rationale).not.toContainText("cents");
+  await expect(rationale).toContainText("$32,553.28");
+
+  // +7d delay (applies to existing POs + new order by default) pushes SUP-02 arrival Day 10 -> Day 17
+  // and raises simulated 30d exposure from ~$846 (+0d order) to $10,040 (vs $27,981 no-order baseline).
+  await expect(page.getByLabel("Delay applies to")).toHaveValue("both");
+  const sim = page.waitForResponse((r) => r.url().includes("/api/inventory/SKU-DTC-HERO/simulate") && r.request().method() === "POST" && r.status() === 200);
+  await page.getByRole("button", { name: "+7d" }).click();
+  await sim;
+  const delta = page.getByTestId("simulation-delta");
+  await expect(delta).toContainText("Simulated Day 9");
+  await expect(delta).toContainText(/30d exposure \$27,981 → \$10,040/);
+  await expect(page.getByTestId("simulation-selected-option")).toHaveText("Order SUP-02 · standard · Day 17");
 
   const missing = await page.goto("/skus/SKU-DOES-NOT-EXIST");
   expect(missing?.status()).toBe(404);

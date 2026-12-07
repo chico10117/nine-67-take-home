@@ -368,18 +368,70 @@ describe("protected evidence handlers and runtime grants", () => {
     }
   });
 
-  it("allows five failed logins and rate-limits the sixth in PostgreSQL", async () => {
+  it("allows five failed logins and rate-limits the sixth (including concurrent bursts & IP limit of 5)", async () => {
+    const mig = getMigrationSql();
     const rateFailurePassword = randomUUID();
-    for (let attempt = 0; attempt < 5; attempt++) {
-      checkStatus(await login(post("/api/auth/login", { email: rateEmail, password: rateFailurePassword })), 401);
+    const acctOnlyIps = Array.from({ length: 6 }, (_, i) => `2001:db8:acct::${i + 1}`);
+    const burstIp = `2001:db8:burst::${randomUUID().slice(0, 4)}`;
+    const burstEmail = `burst-${randomUUID().slice(0, 8)}@meridiangoods.example`;
+    const ipLimitIp = `2001:db8:ip::${randomUUID().slice(0, 4)}`;
+    const ipEmails = Array.from({ length: 6 }, (_, i) => `ipcheck-${i}-${randomUUID().slice(0, 6)}@meridiangoods.example`);
+    const cleanupKeys = [
+      ...acctOnlyIps.map((ip) => hashBucketIdentifier("login:ip", ip)),
+      hashBucketIdentifier("login:ip", burstIp),
+      hashBucketIdentifier("login:acct", burstEmail),
+      hashBucketIdentifier("login:ip", ipLimitIp),
+      ...ipEmails.map((em) => hashBucketIdentifier("login:acct", em)),
+    ];
+    const postFrom = (ip: string, body: unknown) =>
+      new Request(`${origin}/api/auth/login`, {
+        method: "POST",
+        headers: { origin, "content-type": "application/json", "x-forwarded-for": ip },
+        body: JSON.stringify(body),
+      });
+    try {
+      // Sequential account limit across distinct IPs: 5 failures allowed, 6th denied 429.
+      for (let attempt = 0; attempt < 5; attempt++) {
+        checkStatus(await login(postFrom(acctOnlyIps[attempt]!, { email: rateEmail, password: rateFailurePassword })), 401);
+      }
+      const denied = await login(postFrom(acctOnlyIps[5]!, { email: rateEmail, password: rateFailurePassword }));
+      checkStatus(denied, 429);
+      expect(Number(denied.headers.get("retry-after"))).toBeGreaterThan(0);
+      const [bucket] = await getRuntimeSql()<{ hit_count: number }[]>`
+        SELECT hit_count FROM rate_buckets WHERE bucket_key = ${rateAccountBucket}
+      `;
+      // Denied 429 must NOT increment hit_count past 5 (prevents distorted refunds).
+      expect(bucket?.hit_count).toBe(5);
+
+      // Repeated successful logins from one IP must refund their exact microsecond window slot (no self-lockout).
+      const okIp = `2001:db8:ok::${randomUUID().slice(0, 4)}`;
+      cleanupKeys.push(hashBucketIdentifier("login:ip", okIp));
+      for (let i = 0; i < 6; i++) {
+        checkStatus(await login(postFrom(okIp, { email: credentials.email, password: credentials.password })), 200);
+      }
+      const [okBucket] = await getRuntimeSql()<{ hit_count: number }[]>`
+        SELECT hit_count FROM rate_buckets WHERE bucket_key = ${hashBucketIdentifier("login:ip", okIp)}
+      `;
+      expect(okBucket?.hit_count).toBe(0);
+
+      // Independent IP limit of 5 across 6 distinct accounts.
+      for (let i = 0; i < 5; i++) {
+        checkStatus(await login(postFrom(ipLimitIp, { email: ipEmails[i]!, password: rateFailurePassword })), 401);
+      }
+      checkStatus(await login(postFrom(ipLimitIp, { email: ipEmails[5]!, password: rateFailurePassword })), 429);
+
+      // Atomic concurrent burst: 8 simultaneous bad-password attempts may allow AT MOST 5 through to scrypt.
+      const burstResults = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          login(postFrom(burstIp, { email: burstEmail, password: rateFailurePassword })),
+        ),
+      );
+      const statuses = burstResults.map((r) => r.status);
+      expect(statuses.filter((s) => s === 401)).toHaveLength(5);
+      expect(statuses.filter((s) => s === 429)).toHaveLength(3);
+    } finally {
+      await mig`DELETE FROM rate_buckets WHERE bucket_key = ANY(${cleanupKeys}::text[])`;
     }
-    const denied = await login(post("/api/auth/login", { email: rateEmail, password: rateFailurePassword }));
-    checkStatus(denied, 429);
-    expect(Number(denied.headers.get("retry-after"))).toBeGreaterThan(0);
-    const [bucket] = await getRuntimeSql()<{ hit_count: number }[]>`
-      SELECT hit_count FROM rate_buckets WHERE bucket_key = ${rateAccountBucket}
-    `;
-    expect(bucket?.hit_count).toBe(5);
   });
 
   it("isolates two authenticated tenants with their own published evidence", async () => {
@@ -412,14 +464,20 @@ describe("protected evidence handlers and runtime grants", () => {
           VALUES (${foreignTenant}, ${product.id}, ${supplier.id}, true, 14, 100, 1, 1,
             '[{"minQtyUnits":1,"unitCostCents":100}]'::jsonb)
         `;
-        return user.id;
+        return { userId: user.id, productId: product.id };
       });
+      // Missing prior-day opening inventory row must fail explicitly naming the SKU (F-17).
+      await expect(materializeTenantSnapshot({ tenantId: foreignTenant, sql })).rejects.toThrow(foreignSku);
+      await sql`
+        INSERT INTO daily_inventory (tenant_id, product_id, inv_date, opening_units, receipt_units, shipment_units, adjustment_units, closing_units)
+        VALUES (${foreignTenant}, ${foreignUser.productId}, ${DEFAULT_AS_OF_DATE}::date - 1, 0, 0, 0, 0, 0)
+      `;
       const [first, second] = await Promise.all([
         materializeTenantSnapshot({ tenantId: foreignTenant, sql }),
         materializeTenantSnapshot({ tenantId: foreignTenant, sql }),
       ]);
       expect(second.snapshotId).toBe(first.snapshotId);
-      const { token } = await signSessionToken({ sub: foreignUser, tid: foreignTenant, role: "demo_operator", ver: 1 });
+      const { token } = await signSessionToken({ sub: foreignUser.userId, tid: foreignTenant, role: "demo_operator", ver: 1 });
       const foreignCookie = `${SESSION_COOKIE_NAME}=${token}`;
       const own = await inventory(get("/api/inventory", foreignCookie));
       checkStatus(own, 200);
@@ -449,6 +507,7 @@ describe("protected evidence handlers and runtime grants", () => {
       sql`UPDATE planning_snapshots SET is_current = is_current WHERE false`,
       sql`DELETE FROM planning_snapshots WHERE false`,
       sql`UPDATE users SET role = 'admin' WHERE false`,
+      sql`SELECT id FROM audit_logs WHERE false`,
       sql`DELETE FROM audit_logs WHERE false`,
     ];
     for (const statement of statements) {
@@ -463,7 +522,7 @@ describe("protected evidence handlers and runtime grants", () => {
     const path = "/api/inventory/SKU-DTC-HERO/simulate";
     checkStatus(await simulate(post(path, {}, cookie, null), skuParams()), 403);
     checkStatus(await simulate(post(path, {}, cookie), skuParams()), 200);
-    const auditRows = await getRuntimeSql()<{ event_type: string; serialized: string }[]>`
+    const auditRows = await getMigrationSql()<{ event_type: string; serialized: string }[]>`
       SELECT a.event_type, to_jsonb(a)::text AS serialized FROM audit_logs a
       WHERE request_id = ANY(${[...auditRequestIds]}::text[])
     `;

@@ -5,8 +5,12 @@ import type { SupplierMeta } from "@/questions/types";
 export const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 export const OPENAI_TIMEOUT_MS = 4_000;
 export const OPENAI_MAX_OUTPUT_TOKENS = 220;
-export const OPENAI_MAX_PROMPT_CHARS = 4_200;
+export const OPENAI_MAX_PROMPT_CHARS = 3_600;
 export const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+
+export function resolveOpenAiModel(env: NodeJS.ProcessEnv): string {
+  return env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
+}
 
 export type OpenAiParseFailure =
   | "not_configured"
@@ -46,14 +50,15 @@ function buildInstructions(suppliers: readonly SupplierMeta[]): string {
     "sku_comparison: skuQueries, an array of 2 or 3 product names or SKU codes.",
     "reorder_explanation: skuQuery, one product name or SKU code.",
     "delay_sensitivity: supplierCode and/or skuQuery; extraDelayDays integer 1-60 default 7; horizonDays integer 7-90 default 30; limit integer 1-30 default 15. At least one of supplierCode or skuQuery is required.",
-    "unsupported: reason, a short string, when the question is outside these intents.",
+    "unsupported: reason code outside_supported_scope, horizon_out_of_range, or delay_out_of_range.",
     `Categories: ${categoryPromptLines()}.`,
     `Suppliers: ${supplierLines}.`,
-    "Use only those category and supplier codes. Omit a filter you cannot tell. Do not add keys.",
+    "Use only the listed codes. Return unsupported if an explicit supplier filter cannot be resolved. Do not add keys.",
   ].join(" ");
 }
 
-function fitPrompt(instructions: string, input: string): { instructions: string; input: string } | null {
+function fitPrompt(instructions: string, question: string): { instructions: string; input: string } | null {
+  const input = `Classify this inventory question as JSON:\n${question}`;
   let guide = instructions;
   while (guide.length + input.length > OPENAI_MAX_PROMPT_CHARS && guide.length > 240) {
     guide = guide.slice(0, guide.length - 80).trimEnd();
@@ -106,7 +111,7 @@ export async function parseIntentWithOpenAI(args: ParseIntentArgs): Promise<Open
   const apiKey = env.OPENAI_API_KEY?.trim() ?? "";
   if (apiKey.length === 0) return { ok: false, reason: "not_configured" };
 
-  const model = env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;
+  const model = resolveOpenAiModel(env);
   const input = sanitizeQuestion(args.question);
   const fitted = fitPrompt(buildInstructions(args.suppliers), input);
   if (!fitted) return { ok: false, reason: "schema_rejected" };

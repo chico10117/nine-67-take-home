@@ -38,14 +38,24 @@ export function SkuDetailDrawer({ sku, onClose }: { sku: string; onClose: () => 
         e.preventDefault();
         onClose();
       } else if (e.key === "Tab" && panelRef.current) {
-        const focusables = panelRef.current.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input, select, [tabindex]:not([tabindex="-1"])');
+        const panel = panelRef.current;
+        const focusables = panel.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
         const first = focusables[0];
         const last = focusables[focusables.length - 1];
-        if (!first || !last) return;
-        if (e.shiftKey && document.activeElement === first) {
+        const active = document.activeElement;
+        if (!first || !last) {
+          // Nothing focusable yet (e.g. still loading): keep focus pinned on the dialog itself.
+          e.preventDefault();
+          panel.focus();
+          return;
+        }
+        if (!panel.contains(active)) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        } else if (e.shiftKey && (active === first || active === panel)) {
           e.preventDefault();
           last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
+        } else if (!e.shiftKey && active === last) {
           e.preventDefault();
           first.focus();
         }

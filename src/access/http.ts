@@ -48,17 +48,28 @@ export function jsonError(
   return response;
 }
 
+/**
+ * Extracts the client IP from a single documented reverse-proxy precedence:
+ * 1. `x-vercel-forwarded-for` (overwritten by Vercel ingress)
+ * 2. `x-real-ip` (single address set by reverse proxy)
+ * 3. First hop of `x-forwarded-for` (when ingress strips/overwrites untrusted client headers)
+ * 4. Loopback fallback `"127.0.0.1"`
+ */
 export function extractClientIp(request: Request): string {
+  const vercelIp = request.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+  if (vercelIp && vercelIp.length <= 64) {
+    return vercelIp;
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp && realIp.length <= 64) {
+    return realIp;
+  }
   const xff = request.headers.get("x-forwarded-for");
   if (xff) {
     const first = xff.split(",")[0]?.trim();
     if (first && first.length <= 64) {
       return first;
     }
-  }
-  const realIp = request.headers.get("x-real-ip")?.trim();
-  if (realIp && realIp.length <= 64) {
-    return realIp;
   }
   return "127.0.0.1";
 }
@@ -89,9 +100,38 @@ export async function readBoundedJsonBody(
     }
   }
   try {
-    const text = await request.text();
-    if (Buffer.byteLength(text, "utf8") > maxBytes) {
-      return { ok: false, reason: "too_large" };
+    let text: string;
+    if (request.body) {
+      const reader = request.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > maxBytes) {
+            await reader.cancel().catch(() => {});
+            return { ok: false, reason: "too_large" };
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      text = new TextDecoder("utf-8", { fatal: true }).decode(combined);
+    } else {
+      text = await request.text();
+      if (Buffer.byteLength(text, "utf8") > maxBytes) {
+        return { ok: false, reason: "too_large" };
+      }
     }
     if (text.trim().length === 0) {
       return { ok: false, reason: "invalid_json" };

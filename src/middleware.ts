@@ -13,6 +13,26 @@ function isStaticAsset(pathname: string): boolean {
   );
 }
 
+function resolveConfiguredProdOrigin(): string | null {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (!configured || process.env.NODE_ENV !== "production") {
+    return null;
+  }
+  try {
+    const parsed = new URL(configured);
+    const isLoopback =
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "[::1]";
+    if (!isLoopback && (parsed.protocol === "https:" || parsed.protocol === "http:")) {
+      return parsed.origin;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
@@ -45,17 +65,21 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  const loginUrl = request.nextUrl.clone();
-  loginUrl.pathname = "/login";
   const safeNext = sanitizeNextPath(`${pathname}${search}`);
-  if (safeNext !== "/") {
-    loginUrl.searchParams.set("next", safeNext);
-  } else {
-    loginUrl.search = "";
-  }
+  const relativeTarget =
+    safeNext !== "/" ? `/login?next=${encodeURIComponent(safeNext)}` : "/login";
+
+  // Next.js Edge Middleware mandates absolute redirect URLs (`new URL(...)`) and strips the
+  // origin to emit a relative `Location: /login` when it matches the active server origin.
+  // In production with a non-loopback `NEXT_PUBLIC_APP_URL`, lock redirects to that explicit origin.
+  const configuredOrigin = resolveConfiguredProdOrigin();
+  const baseOrigin = configuredOrigin ?? request.nextUrl.origin;
+  const loginUrl = new URL(relativeTarget, baseOrigin);
 
   const response = NextResponse.redirect(loginUrl);
   response.headers.set("Cache-Control", "private, no-store, max-age=0");
+  response.headers.set("Pragma", "no-cache");
+  response.headers.set("Vary", "Cookie");
   return response;
 }
 
