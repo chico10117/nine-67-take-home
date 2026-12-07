@@ -128,6 +128,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
   // Keep scroll glued to the bottom while streaming & once the turn finishes unless the user scrolls up.
   const pinnedToBottomRef = useRef(true);
   const followViewportRef = useRef(false);
+  const pendingFocusInputRef = useRef(false);
   const settlingTurnRef = useRef(false);
   const lastScrollTopRef = useRef(0);
   const scrollRafRef = useRef<number | null>(null);
@@ -284,6 +285,13 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     return () => window.removeEventListener("wheel", onWheel);
   }, [isBusy]);
 
+  // Keep the text cursor inside #ask-input when the composer flips from top (idle) to bottom (active) and after submits.
+  useEffect(() => {
+    if (!pendingFocusInputRef.current) return;
+    pendingFocusInputRef.current = false;
+    inputRef.current?.focus({ preventScroll: true });
+  }, [hasThread, lastTurn?.id]);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
@@ -297,6 +305,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
       const seq = ++requestSeqRef.current;
       pinnedToBottomRef.current = true;
       followViewportRef.current = true;
+      pendingFocusInputRef.current = true;
       setTurns((prev) => [
         ...prev,
         {
@@ -324,6 +333,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     setHistoryOpen(false);
     pinnedToBottomRef.current = true;
     followViewportRef.current = true;
+    pendingFocusInputRef.current = true;
     setQuestion("");
     setTurns((prev) => [
       ...prev.filter((turn) => turn.status !== "streaming"),
