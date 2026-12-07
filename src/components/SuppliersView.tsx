@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, ChevronRight, Download } from "lucide-react";
 import type { SupplierSummaryDto, SuppliersResponseDto } from "@/contracts";
 import { buildCsv, downloadCsv, formatCurrencyCents, formatDecimal, formatOtd, formatShortDate, formatUnits } from "@/lib/format";
@@ -21,13 +21,24 @@ function sortSuppliers(list: readonly SupplierSummaryDto[], key: SortKey): Suppl
   });
 }
 
-export function SuppliersView({ data }: { data: SuppliersResponseDto }) {
+export function SuppliersView({ data, initialSupplierCode }: { data: SuppliersResponseDto; initialSupplierCode?: string }) {
+  const highlightCode = initialSupplierCode && data.suppliers.some((s) => s.supplierCode === initialSupplierCode) ? initialSupplierCode : null;
   const [onlyOverdue, setOnlyOverdue] = useState(false);
   const [sort, setSort] = useState<SortKey>("overdue_exposure");
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [expanded, setExpanded] = useState<Record<string, boolean>>(() => (highlightCode ? { [highlightCode]: true } : {}));
+  const highlightRef = useRef<HTMLTableRowElement>(null);
+
+  // Deep link (`/suppliers?supplier=SUP-04`): bring the expanded supplier into view once.
+  useEffect(() => {
+    if (highlightCode) highlightRef.current?.scrollIntoView({ block: "center" });
+  }, [highlightCode]);
 
   const rows = useMemo(() => sortSuppliers(onlyOverdue ? data.suppliers.filter((s) => s.overduePoLinesCount > 0) : data.suppliers, sort), [data.suppliers, onlyOverdue, sort]);
-  const totalExposure = data.suppliers.reduce((s, x) => s + x.overdueExposure30dCents, 0);
+  const sumOfRows = data.suppliers.reduce((s, x) => s + x.overdueExposure30dCents, 0);
+  // Prefer the server's portfolio figure, deduplicated across distinct SKUs (a SKU can be late at several suppliers).
+  const portfolioExposure = data.totalOverdueExposure30dCents;
+  const totalExposure = portfolioExposure ?? sumOfRows;
+  const exposureSub = portfolioExposure !== undefined && portfolioExposure !== sumOfRows ? "distinct SKUs · rows may overlap" : "distinct SKUs with overdue POs";
 
   function exportCsv() {
     const headers = ["Rank", "Supplier", "Name", "Country", "Payment terms", "Active SKUs", "Primary SKUs", "OTD %", "OTD numerator", "OTD denominator", "Avg lead days (actual)", "Lead time std dev", "Avg delay when late (days)", "Open lines", "Overdue lines", "Unconfirmed overdue lines", "Overdue units", "Overdue 30d exposure (USD)", "Open order value (USD)"];
@@ -50,7 +61,7 @@ export function SuppliersView({ data }: { data: SuppliersResponseDto }) {
         <Kpi label="Total suppliers" value={String(data.totalSuppliers)} sub="approved sources" />
         <Kpi label="With overdue POs" value={String(data.suppliersWithOverdue)} sub="past original promise" tone="warning" />
         <Kpi label="Open overdue lines" value={String(data.totalOverdueLines)} sub="remaining units > 0" tone="warning" />
-        <Kpi label="Overdue 30d exposure" value={formatCurrencyCents(totalExposure, { compact: true })} sub="potential contribution sensitivity" tone="critical" />
+        <Kpi label="Overdue 30d exposure" value={formatCurrencyCents(totalExposure, { compact: true })} sub={exposureSub} tone="critical" />
       </dl>
 
       <section aria-labelledby="sup-table" className="rounded-[3px] border border-hairline bg-card">
@@ -97,10 +108,16 @@ export function SuppliersView({ data }: { data: SuppliersResponseDto }) {
               <tbody>
                 {rows.map((s) => {
                   const isOpen = expanded[s.supplierCode] ?? false;
+                  const isHighlighted = s.supplierCode === highlightCode;
                   const otdTone = s.otdRate === null ? "text-ink-3" : s.otdRate < 0.8 ? "text-critical" : s.otdRate < 0.9 ? "text-warning" : "text-healthy";
                   return (
                     <Fragment key={s.supplierCode}>
-                      <tr className="border-b border-hairline align-top">
+                      <tr
+                        ref={isHighlighted ? highlightRef : undefined}
+                        data-supplier={s.supplierCode}
+                        data-highlighted={isHighlighted ? "true" : undefined}
+                        className={cx("border-b border-hairline align-top", isHighlighted && "bg-brand-soft/60 shadow-[inset_3px_0_0_var(--accent-brand)]")}
+                      >
                         <td className="py-2.5 pl-4 pr-2 lg:pl-5">
                           <button
                             type="button"
@@ -129,7 +146,7 @@ export function SuppliersView({ data }: { data: SuppliersResponseDto }) {
                         <td className="py-2.5 pl-2 pr-4 text-right lg:pr-5">{formatCurrencyCents(s.openOrderValueCents)}</td>
                       </tr>
                       {isOpen ? (
-                        <tr className="border-b border-hairline bg-subtle/50">
+                        <tr className="border-b border-hairline bg-subtle/50" data-testid={`supplier-overdue-${s.supplierCode}`}>
                           <td colSpan={10} className="px-4 py-3 lg:px-8">
                             <p className="eyebrow mb-2">Overdue PO lines · original promise vs confirmed ETA</p>
                             <PoTable lines={s.overdueLines} showSku />

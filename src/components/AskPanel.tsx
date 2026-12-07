@@ -23,9 +23,12 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
   const [state, setState] = useState<AskState>({ status: "idle" });
   const [showSteps, setShowSteps] = useState(true);
   const inputRef = useRef<HTMLInputElement>(null);
+  // Monotonic token: only the latest submit may write state; Dismiss also invalidates in-flight requests.
+  const requestSeqRef = useRef(0);
 
   async function ask(q: string) {
     const text = q.trim();
+    const seq = ++requestSeqRef.current;
     if (text.length < 3) {
       setState({ status: "error", question: text, message: "Ask a question in plain English (at least 3 characters)." });
       return;
@@ -34,14 +37,21 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
     setState({ status: "loading", question: text });
     try {
       const response = await askData(text.slice(0, MAX_LEN));
+      if (seq !== requestSeqRef.current) return;
       setState({ status: "done", question: text, response });
     } catch (err: unknown) {
+      if (seq !== requestSeqRef.current) return;
       const message =
         isApiError(err) && err.status === 429
           ? `Ask the Data allows 10 questions per minute. Please wait ${err.retryAfterSeconds ?? 60} second${err.retryAfterSeconds === 1 ? "" : "s"} and try again.`
           : describeError(err, "Ask the Data is temporarily unavailable. Try again, or use a sample question.");
       setState({ status: "error", question: text, message });
     }
+  }
+
+  function handleDismiss() {
+    requestSeqRef.current += 1;
+    setState({ status: "idle" });
   }
 
   function onSubmit(e: FormEvent) {
@@ -94,7 +104,7 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
             <p className="text-[12px] text-ink-3">
               <span className="font-medium text-ink-2">Q:</span> {state.question}
             </p>
-            <button type="button" onClick={() => setState({ status: "idle" })} className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-ink-3 hover:text-ink" aria-label="Dismiss answer">
+            <button type="button" onClick={handleDismiss} className="inline-flex shrink-0 items-center gap-1 text-[11.5px] text-ink-3 hover:text-ink" aria-label="Dismiss answer">
               <X size={13} aria-hidden /> Dismiss
             </button>
           </div>
@@ -254,11 +264,14 @@ function AskTable({ response, onOpenSku }: { response: Extract<AskResponseDto, {
   }
   const truncated = response.totalMatchCount > response.returnedCount;
   const citeKey = response.columns.some((c) => c.key === "sku") ? "sku" : response.columns[0]?.key;
+  // A row renders a citation (drawer button or link) only when it carries an href; `citationSku` derives from it.
+  const hasCitation = citeKey !== undefined && response.rows.some((row) => Boolean(row.href));
   return (
     <div>
       <p className="tabular-nums mb-1 text-[11.5px] text-ink-3" data-testid="ask-total">
         <span data-testid="ask-total-count">{response.totalMatchCount}</span> total match{response.totalMatchCount === 1 ? "" : "es"}
-        {truncated ? ` · showing first ${response.returnedCount}` : ""} · click a citation to drill in
+        {truncated ? ` · showing first ${response.returnedCount}` : ""}
+        {hasCitation ? " · click a citation to drill in" : ""}
       </p>
       <div className="overflow-x-auto rounded-[3px] border border-hairline bg-card">
         <table className="tabular-nums w-full min-w-[560px] text-[12.5px]">
