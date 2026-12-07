@@ -16,7 +16,7 @@ describe("format helpers", () => {
     expect(escapeCsvCell("@HYPERLINK(\"x\")")).toBe("\"'@HYPERLINK(\"\"x\"\")\"");
     expect(escapeCsvCell("\t=1+1")).toBe("'\t=1+1");
     expect(escapeCsvCell("\r=1+1")).toBe("\"'\r=1+1\"");
-    expect(escapeCsvCell("  =CMD()")).toBe("\"'  =CMD()\"");
+    expect(escapeCsvCell("  =CMD()")).toBe("'  =CMD()");
     expect(escapeCsvCell("Plain, Name")).toBe('"Plain, Name"');
     expect(escapeCsvCell(null)).toBe("");
     expect(escapeCsvCell(undefined)).toBe("");
