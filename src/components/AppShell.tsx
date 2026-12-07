@@ -2,10 +2,10 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
-import type { SessionUserDto } from "@/contracts";
-import { getSessionUser, logout, SNAPSHOT_LABEL } from "@/lib/data-source";
+import { logout, SNAPSHOT_LABEL } from "@/lib/data-source";
+import type { ShellUser } from "./shell-user";
 import { cx } from "./ui";
 
 const NAV = [
@@ -24,29 +24,19 @@ export function MeridianMark({ className }: { className?: string }) {
   );
 }
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ children, user }: { children: ReactNode; user: ShellUser }) {
   const pathname = usePathname();
-  const router = useRouter();
-  const [user, setUser] = useState<SessionUserDto | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void getSessionUser().then((u) => {
-      if (active) setUser(u);
-    });
-    return () => {
-      active = false;
-    };
-  }, []);
+  const roleLabel = user.readOnly ? "Read-only" : user.role === "admin" ? "Admin" : "Operator";
 
   useEffect(() => setMenuOpen(false), [pathname]);
 
   async function handleSignOut() {
     setSigningOut(true);
     await logout();
-    router.push("/login");
+    // Hard navigation: drops every bit of in-memory client state.
+    window.location.assign("/login");
   }
 
   const isActive = (href: string) => (href === "/" ? pathname === "/" || pathname.startsWith("/skus") : pathname.startsWith(href));
@@ -87,8 +77,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
           <div className="hidden items-center gap-3 border-l border-hairline pl-4 md:flex">
             <div className="text-right leading-tight">
-              <div className="text-[12.5px] font-medium text-ink">{user?.displayName ?? "…"}</div>
-              <div className="text-[10.5px] text-ink-3">{user?.readOnly === false ? "Admin" : "Read-only"}</div>
+              <div className="text-[12.5px] font-medium text-ink" title={user.email}>{user.displayName}</div>
+              <div className="text-[10.5px] text-ink-3">{roleLabel}</div>
             </div>
             <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline bg-card px-2.5 text-[12.5px] font-medium text-ink-2 hover:bg-subtle hover:text-ink disabled:opacity-60">
               <LogOut size={14} aria-hidden />
@@ -120,8 +110,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             </nav>
             <div className="mt-3 flex items-center justify-between">
               <div className="leading-tight">
-                <div className="text-[13px] font-medium">{user?.displayName ?? "…"}</div>
-                <div className="text-[11px] text-ink-3">Read-only workspace</div>
+                <div className="text-[13px] font-medium">{user.displayName}</div>
+                <div className="text-[11px] text-ink-3">{user.email} · {roleLabel}</div>
               </div>
               <button type="button" onClick={handleSignOut} disabled={signingOut} className="inline-flex h-8 items-center gap-1.5 rounded-[3px] border border-hairline px-2.5 text-[13px] font-medium">
                 <LogOut size={14} aria-hidden /> Sign out

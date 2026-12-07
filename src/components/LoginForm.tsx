@@ -1,15 +1,24 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { useRouter } from "next/navigation";
 import { Loader2, Lock } from "lucide-react";
 import { login } from "@/lib/data-source";
 import { cx } from "./ui";
 
 type FieldErrors = Partial<Record<"email" | "password", string>>;
 
-export function LoginForm() {
-  const router = useRouter();
+/** Client-side mirror of `sanitizeNextPath`: single-slash relative paths only, never `//`, `/\\` or external URLs. */
+function safeNext(raw: string | undefined): string {
+  if (!raw || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || /[\r\n\0]/.test(raw) || raw.startsWith("/login")) return "/";
+  try {
+    const url = new URL(raw, window.location.origin);
+    return url.origin === window.location.origin ? `${url.pathname}${url.search}` : "/";
+  } catch {
+    return "/";
+  }
+}
+
+export function LoginForm({ nextPath = "/" }: { nextPath?: string }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
@@ -30,7 +39,8 @@ export function LoginForm() {
     try {
       const result = await login({ email: email.trim(), password });
       if (result.ok) {
-        router.replace("/");
+        // Hard navigation so every Server Component re-reads the fresh session cookie.
+        window.location.assign(safeNext(nextPath));
         return;
       }
       setFieldErrors(result.fieldErrors ?? {});

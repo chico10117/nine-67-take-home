@@ -4,11 +4,11 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { ArrowUpRight, X } from "lucide-react";
 import type { SkuDetailDto } from "@/contracts";
-import { getSkuDetail } from "@/lib/data-source";
+import { describeError, getSkuDetail } from "@/lib/data-source";
 import { SkuDetailContent } from "./SkuDetailContent";
 import { ErrorBanner, Skeleton } from "./ui";
 
-type LoadState = { status: "loading" } | { status: "ready"; detail: SkuDetailDto } | { status: "missing" } | { status: "error" };
+type LoadState = { status: "loading" } | { status: "ready"; detail: SkuDetailDto } | { status: "missing" } | { status: "error"; message: string };
 
 export function SkuDetailDrawer({ sku, onClose }: { sku: string; onClose: () => void }) {
   const [state, setState] = useState<LoadState>({ status: "loading" });
@@ -21,7 +21,7 @@ export function SkuDetailDrawer({ sku, onClose }: { sku: string; onClose: () => 
     setState({ status: "loading" });
     getSkuDetail(sku)
       .then((detail) => active && setState(detail ? { status: "ready", detail } : { status: "missing" }))
-      .catch(() => active && setState({ status: "error" }));
+      .catch((err: unknown) => active && setState({ status: "error", message: describeError(err, "Could not load SKU detail.") }));
     return () => {
       active = false;
     };
@@ -90,7 +90,7 @@ export function SkuDetailDrawer({ sku, onClose }: { sku: string; onClose: () => 
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-5 md:px-6">
           {state.status === "loading" ? <SkuDetailSkeleton /> : null}
           {state.status === "missing" ? <p className="text-[14px] text-ink-2">No SKU matches <span className="font-mono">{sku}</span> in this snapshot.</p> : null}
-          {state.status === "error" ? <ErrorBanner message="Could not load SKU detail." onRetry={() => setAttempt((a) => a + 1)} /> : null}
+          {state.status === "error" ? <ErrorBanner message={state.message} onRetry={() => setAttempt((a) => a + 1)} /> : null}
           {state.status === "ready" ? <SkuDetailContent detail={state.detail} /> : null}
         </div>
       </div>

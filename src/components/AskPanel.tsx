@@ -4,7 +4,7 @@ import { useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowRight, ChevronDown, ChevronRight, CornerDownLeft, Sparkles, X } from "lucide-react";
 import { RECOMMENDED_ACTIONS, SAMPLE_ASK_QUESTIONS, type AskColumn, type AskResponseDto, type AskRow } from "@/contracts";
-import { askData } from "@/lib/data-source";
+import { askData, describeError, isApiError } from "@/lib/data-source";
 import { ACTION_LABELS, formatCurrencyCents, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
 import { buttonClass, cx, ErrorBanner, inputClass, Skeleton, Tag } from "./ui";
 
@@ -35,8 +35,12 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
     try {
       const response = await askData(text.slice(0, MAX_LEN));
       setState({ status: "done", question: text, response });
-    } catch {
-      setState({ status: "error", question: text, message: "Ask the Data is temporarily unavailable. Try again, or use a sample question." });
+    } catch (err: unknown) {
+      const message =
+        isApiError(err) && err.status === 429
+          ? `Ask the Data allows 10 questions per minute. Please wait ${err.retryAfterSeconds ?? 60} second${err.retryAfterSeconds === 1 ? "" : "s"} and try again.`
+          : describeError(err, "Ask the Data is temporarily unavailable. Try again, or use a sample question.");
+      setState({ status: "error", question: text, message });
     }
   }
 
@@ -175,7 +179,7 @@ function AskResult({ response, onAsk, onOpenSku, showSteps, onToggleSteps }: { r
       ) : null}
 
       {response.summaryMetrics.length > 0 ? (
-        <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-[3px] border border-hairline bg-hairline sm:grid-cols-3 lg:grid-cols-4">
+        <dl className={cx("grid grid-cols-2 gap-px overflow-hidden rounded-[3px] border border-hairline bg-hairline", response.summaryMetrics.length === 1 ? "sm:grid-cols-1" : response.summaryMetrics.length === 2 ? "sm:grid-cols-2" : response.summaryMetrics.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-3 lg:grid-cols-4")}>
           {response.summaryMetrics.map((m) => (
             <div key={m.label} className="bg-card px-3 py-2">
               <dt className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">{m.label}</dt>
@@ -220,15 +224,21 @@ function isActionKey(value: string): value is (typeof RECOMMENDED_ACTIONS)[numbe
   return (RECOMMENDED_ACTIONS as readonly string[]).includes(value);
 }
 
+/**
+ * Cells arrive exactly as emitted by `src/questions/present.ts`: numbers are raw (cents for
+ * `currency`, percent units for `percent`); strings are already display-ready and rendered verbatim
+ * so nothing is ever formatted twice.
+ */
 function renderCell(col: AskColumn, value: string | number | null | undefined): string {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "number") {
+    if (!Number.isFinite(value)) return "—";
     if (col.kind === "currency") return formatCurrencyCents(value);
     if (col.kind === "percent") return formatPercent(value);
     if (col.kind === "number") return formatUnits(value);
     return String(value);
   }
-  if (col.kind === "date") return formatShortDate(value);
+  if (col.kind === "date" && /^\d{4}-\d{2}-\d{2}$/.test(value)) return formatShortDate(value);
   if (col.kind === "badge" && isActionKey(value)) return ACTION_LABELS[value];
   return value;
 }
@@ -243,10 +253,11 @@ function AskTable({ response, onOpenSku }: { response: Extract<AskResponseDto, {
     return <p className="rounded-[3px] border border-dashed border-hairline px-3 py-4 text-center text-[13px] text-ink-3">No matching rows for this question in the current snapshot.</p>;
   }
   const truncated = response.totalMatchCount > response.returnedCount;
+  const citeKey = response.columns.some((c) => c.key === "sku") ? "sku" : response.columns[0]?.key;
   return (
     <div>
-      <p className="tabular-nums mb-1 text-[11.5px] text-ink-3">
-        {response.totalMatchCount} total match{response.totalMatchCount === 1 ? "" : "es"}
+      <p className="tabular-nums mb-1 text-[11.5px] text-ink-3" data-testid="ask-total">
+        <span data-testid="ask-total-count">{response.totalMatchCount}</span> total match{response.totalMatchCount === 1 ? "" : "es"}
         {truncated ? ` · showing first ${response.returnedCount}` : ""} · click a citation to drill in
       </p>
       <div className="overflow-x-auto rounded-[3px] border border-hairline bg-card">
@@ -265,13 +276,13 @@ function AskTable({ response, onOpenSku }: { response: Extract<AskResponseDto, {
               const sku = citationSku(row);
               return (
                 <tr key={row.rowId} className="border-t border-hairline">
-                  {response.columns.map((c, ci) => {
+                  {response.columns.map((c) => {
                     const text = renderCell(c, row.cells[c.key]);
-                    const isCite = ci === 0;
+                    const isCite = c.key === citeKey;
                     return (
                       <td key={c.key} className={cx("px-2.5 py-1.5", c.align === "right" ? "text-right" : "text-left", c.key === "sku" && "font-mono text-[11.5px]")}>
                         {isCite && sku ? (
-                          <button type="button" onClick={() => onOpenSku(sku)} className="font-mono text-[11.5px] font-semibold text-brand underline decoration-brand/30 underline-offset-2 hover:decoration-brand">
+                          <button type="button" onClick={() => onOpenSku(sku)} aria-label={`Open SKU detail for ${sku}`} data-testid="ask-sku-citation" className="font-mono text-[11.5px] font-semibold text-brand underline decoration-brand/30 underline-offset-2 hover:decoration-brand">
                             {text}
                           </button>
                         ) : isCite && row.href ? (

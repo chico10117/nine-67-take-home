@@ -2,9 +2,9 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import Link from "next/link";
-import { AlertTriangle, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, Loader2, RotateCcw } from "lucide-react";
 import type { DailyDemandHistoryPointDto, OpenPoLineDto, ShippingMode, SimulateResponseDto, SkuDetailDto, SupplierOptionDto } from "@/contracts";
-import { simulateSku } from "@/lib/data-source";
+import { describeError, simulateSku } from "@/lib/data-source";
 import {
   formatCurrencyCents,
   formatDecimal,
@@ -176,13 +176,21 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
   const [mode, setMode] = useState<ShippingMode>("standard");
   const [delay, setDelay] = useState(0);
   const [supplier, setSupplier] = useState("");
+  const [qtyText, setQtyText] = useState("");
   const [result, setResult] = useState<SimulateResponseDto | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const sku = detail.summary.sku;
   const suppliers = useMemo(() => [...new Map(detail.supplierOptions.map((o) => [o.supplierCode, o.supplierName])).entries()], [detail.supplierOptions]);
   const expediteAvailable = detail.supplierOptions.some((o) => o.mode === "expedite");
-  const isBaseline = mode === "standard" && delay === 0 && supplier === "";
+  const overrideQty = useMemo(() => {
+    if (qtyText.trim() === "") return null;
+    const n = Number(qtyText);
+    return Number.isInteger(n) && n >= 0 && n <= 1_000_000 ? n : null;
+  }, [qtyText]);
+  const qtyInvalid = qtyText.trim() !== "" && overrideQty === null;
+  const isBaseline = mode === "standard" && delay === 0 && supplier === "" && overrideQty === null;
 
   useEffect(() => {
     if (isBaseline) {
@@ -190,29 +198,32 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
       onResult(null);
       return;
     }
+    if (qtyInvalid) return;
     let active = true;
     setPending(true);
     const t = window.setTimeout(() => {
-      simulateSku(sku, { mode, extraDelayDays: delay, ...(supplier ? { supplierCode: supplier } : {}) })
+      simulateSku(sku, { mode, extraDelayDays: delay, ...(supplier ? { supplierCode: supplier } : {}), ...(overrideQty !== null ? { overrideOrderQtyUnits: overrideQty } : {}) })
         .then((r) => {
           if (!active) return;
           setResult(r);
           onResult(r);
           setError(r ? null : "Simulation unavailable for this SKU.");
         })
-        .catch(() => active && setError("Simulation failed. Try again."))
+        .catch((err: unknown) => active && setError(describeError(err, "Simulation failed. Try again.")))
         .finally(() => active && setPending(false));
     }, 200);
     return () => {
       active = false;
       window.clearTimeout(t);
     };
-  }, [sku, mode, delay, supplier, isBaseline, onResult]);
+  }, [sku, mode, delay, supplier, overrideQty, qtyInvalid, isBaseline, onResult, attempt]);
 
   function reset() {
     setMode("standard");
     setDelay(0);
     setSupplier("");
+    setQtyText("");
+    setError(null);
   }
 
   const exposureDelta = result ? result.simulatedExposure30dCents - result.baselineExposure30dCents : 0;
@@ -279,20 +290,42 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
           </select>
         </div>
 
-        <button type="button" onClick={reset} disabled={isBaseline} className={buttonClass.ghost}>
+        <div>
+          <label htmlFor={`qty-${sku}`} className="mb-1 block text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+            Override order qty
+          </label>
+          <input
+            id={`qty-${sku}`}
+            type="number"
+            inputMode="numeric"
+            min={0}
+            max={1_000_000}
+            step={1}
+            placeholder="Auto"
+            value={qtyText}
+            onChange={(e) => setQtyText(e.target.value)}
+            aria-invalid={qtyInvalid || undefined}
+            aria-describedby={qtyInvalid ? `qty-err-${sku}` : undefined}
+            className={cx(inputClass, "tabular-nums w-24 text-right", qtyInvalid && "border-critical")}
+          />
+          {qtyInvalid ? <p id={`qty-err-${sku}`} className="mt-0.5 text-[11px] text-critical">Whole units 0–1,000,000</p> : null}
+        </div>
+
+        <button type="button" onClick={reset} disabled={isBaseline && !error} className={buttonClass.ghost}>
           <RotateCcw size={14} aria-hidden /> Reset simulation
         </button>
       </div>
 
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-hairline pt-2 text-[12.5px]" aria-live="polite">
         {error ? (
-          <ErrorBanner message={error} />
+          <ErrorBanner message={error} onRetry={() => { setError(null); setAttempt((a) => a + 1); }} />
         ) : isBaseline ? (
-          <span className="text-ink-3">Baseline shown. Adjust mode or delay to compare outcomes.</span>
+          <span className="text-ink-3">Baseline shown. Adjust mode, delay, supplier or quantity to compare outcomes.</span>
         ) : pending && !result ? (
-          <span className="text-ink-3">Simulating…</span>
+          <span role="status" className="inline-flex items-center gap-1.5 text-ink-3"><Loader2 size={13} aria-hidden className="animate-spin" /> Simulating…</span>
         ) : result ? (
-          <span className="tabular-nums text-ink">
+          <span className={cx("tabular-nums text-ink transition-opacity", pending && "opacity-60")} data-testid="simulation-delta">
+            {pending ? <Loader2 size={13} aria-label="Updating simulation" className="mr-1 inline animate-spin align-[-2px]" /> : null}
             Baseline deficit <strong>{result.baselineFirstDeficitDay ? `Day ${result.baselineFirstDeficitDay}` : "none"}</strong>
             <span className="text-ink-3"> → </span>
             Simulated <strong className={cx(result.simulatedFirstDeficitDay !== result.baselineFirstDeficitDay && "text-warning")}>{result.simulatedFirstDeficitDay ? `Day ${result.simulatedFirstDeficitDay}` : "none"}</strong>
