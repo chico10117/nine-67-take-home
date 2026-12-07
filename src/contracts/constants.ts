@@ -127,7 +127,7 @@ export const DEFAULT_POLICY: PlanningPolicy = {
   trendProjectionCapDays: 28,
   scoreStockoutExposureCapCents: 2_500_000,
   scoreExcessCashCapCents: 20_000_000,
-  scoreLateDaysCap: 14,
+  scoreLateDaysCap: 28,
   scoreRopTriggerBase: 0.25,
   priceBreakMaxMultipleOfBase: 2.5,
   otdTieBreakCostToleranceRatio: 0.02,

@@ -108,7 +108,7 @@ Opening available stock `A = max(0, closing_on_hand - reserved_units)`.
 - **Explainable Priority Score (`0..100`):**
   - `s = d !== null && d <= 30 ? 0.7 * (31 - d) / 30 + 0.3 * min(1, exposure_30d_cents / 2_500_000) : 0`
   - `x = min(1, excess_value_cents / 20_000_000)` *(tuned to `$200k` ≈ 4.4× avg per-SKU inventory so imminent stockouts lead the morning queue without flattening large slow movers at `100`)*
-  - `l = has_overdue_line ? 0.7 * min(1, oldest_days_late / 14) + 0.3 * min(1, late_units / max(1, D(30))) : 0`
+  - `l = has_overdue_line ? 0.7 * min(1, oldest_days_late / 28) + 0.3 * min(1, late_units / max(1, D(30))) : 0` *(28-day cap prevents moderate overdue POs with zero 30d deficit from clamping to `100` ahead of imminent stockouts)*
   - `r = (inventory_position <= ROP) ? 0.25 : 0`
   - `score = 100 * max(s, x, l, r)` (ranked by unrounded `score DESC`, then `d ASC NULLS LAST`, then `sku ASC`).
   - Winning reason = highest non-zero component; secondary flags list all other components `> 0`.

@@ -15,8 +15,9 @@
     "test:e2e": "playwright test",
     "db:migrate": "tsx db/migrate.ts",
     "db:seed": "tsx db/seed.ts",
+    "db:materialize": "tsx src/inventory/materialize.ts",
     "db:verify": "tsx db/verify.ts",
-    "db:reset": "npm run db:migrate && npm run db:seed && npm run db:verify",
+    "db:reset": "npm run db:migrate && npm run db:seed && npm run db:materialize && npm run db:verify",
     "check:all": "npm run typecheck && npm run lint && npm run test:unit && npm run build"
   },
   "engines": {
