@@ -2,7 +2,7 @@ import { AskResponseDtoSchema, type AskParserSource, type AskResponseDto } from 
 import { suppliersForPrompt } from "@/questions/allowlist";
 import { getCachedIntent, setCachedIntent } from "@/questions/cache";
 import { parseQuestionLocally, parseQuestionLooseFallback } from "@/questions/local-parser";
-import { parseIntentWithOpenAI } from "@/questions/openai-parser";
+import { parseIntentWithOpenAI, resolveOpenAiModel } from "@/questions/openai-parser";
 import { presentAnswer } from "@/questions/present";
 import type { AskDataPort, SupplierMeta } from "@/questions/types";
 
@@ -57,7 +57,9 @@ export async function answerQuestion(params: AnswerQuestionParams): Promise<Answ
   if (intent) {
     parserSource = "local_rule";
   } else {
-    const cachedIntent = getCachedIntent(question);
+    const env = params.env ?? process.env;
+    const model = resolveOpenAiModel(env);
+    const cachedIntent = getCachedIntent(params.tenantId, model, question);
     if (cachedIntent) {
       intent = cachedIntent;
       parserSource = "openai";
@@ -66,13 +68,13 @@ export async function answerQuestion(params: AnswerQuestionParams): Promise<Answ
       const parsed = await parseIntentWithOpenAI({
         question,
         suppliers: supplierMeta,
-        env: params.env,
+        env,
         fetchFn: params.fetchFn,
       });
       if (parsed.ok) {
         intent = parsed.intent;
         parserSource = "openai";
-        setCachedIntent(question, parsed.intent);
+        setCachedIntent(params.tenantId, parsed.model, question, parsed.intent);
       } else {
         providerFailed = true;
         parserSource = "local_fallback";

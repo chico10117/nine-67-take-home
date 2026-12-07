@@ -9,6 +9,7 @@ import {
   ceilUnits,
   computeOtdRate,
   finiteOr,
+  formatUsdCents,
   nonNeg,
   nonNegInt,
   roundTo,
@@ -40,6 +41,7 @@ interface ModePrep {
   preArrivalRetail: number;
   preArrivalDtc: number;
   preArrivalExposureCents: number;
+  preArrivalInventoryDays: number;
   rawNeedUnits: number;
   safetyStockHorizonUnits: number;
 }
@@ -79,7 +81,7 @@ function rawNeed(prepBase: {
     const needed = prepBase.safety - prepBase.stockBefore - cumulativeReceipts + cumulativeDemand;
     if (needed > required) required = needed;
   }
-  return Math.min(MAX_ORDER_QTY, ceilUnits(required));
+  return ceilUnits(required);
 }
 
 function prepareMode(
@@ -120,6 +122,7 @@ function prepareMode(
     preArrivalRetail: pre.unmetRetail,
     preArrivalDtc: pre.unmetDtc,
     preArrivalExposureCents: pre.exposureCents,
+    preArrivalInventoryDays: pre.inventoryDays,
     rawNeedUnits: need,
     safetyStockHorizonUnits: safety,
   };
@@ -147,7 +150,7 @@ export function quoteOption(args: QuoteArgs): SupplierOptionDto {
   const tierUnitCostCents = unitCostFor(source, qty > 0 ? qty : moq, prep.mode, supply.standardCostCents);
   const freightCents = quotedFreight(source, prep.mode);
   const orderCashCents = qty > 0 ? nonNegInt(tierUnitCostCents * qty + freightCents) : 0;
-  const end = Math.max(prep.arrivalDay, args.horizon);
+  const end = args.horizon;
   const onTime = simulatePhysical({
     startStock: prep.stockBefore,
     fromDay: prep.arrivalDay,
@@ -160,14 +163,25 @@ export function quoteOption(args: QuoteArgs): SupplierOptionDto {
     retailContributionCents: model.retail.dto.unitContributionCents,
     dtcContributionCents: model.dtc.dto.unitContributionCents,
   });
+  const preHorizon = prep.arrivalDay <= end + 1 ? null : simulatePhysical({
+    startStock: supply.availableUnits,
+    fromDay: 1,
+    toDay: end,
+    retailDaily: model.retailDaily,
+    dtcDaily: model.dtcDaily,
+    receipts: supply.receipts,
+    retailContributionCents: model.retail.dto.unitContributionCents,
+    dtcContributionCents: model.dtc.dto.unitContributionCents,
+  });
+  const inventoryDays = (preHorizon?.inventoryDays ?? prep.preArrivalInventoryDays) + onTime.inventoryDays;
   const carryingCostCents = Math.max(
     0,
-    safeInt(onTime.inventoryDays * ((supply.standardCostCents * policy.annualCarryingCostRate) / 365)),
+    safeInt(inventoryDays * ((supply.standardCostCents * policy.annualCarryingCostRate) / 365)),
   );
   const acquisitionVarianceCents = qty > 0 ? safeInt((tierUnitCostCents - supply.standardCostCents) * qty) : 0;
   const freightCharged = qty > 0 ? freightCents : 0;
   const totalDecisionCostCents = safeInt(
-    prep.preArrivalExposureCents + onTime.exposureCents + freightCharged + carryingCostCents + acquisitionVarianceCents,
+    (preHorizon?.exposureCents ?? prep.preArrivalExposureCents) + onTime.exposureCents + freightCharged + carryingCostCents + acquisitionVarianceCents,
   );
   const demandOnArrival = nonNeg((model.retailDaily[prep.arrivalDay] ?? 0) + (model.dtcDaily[prep.arrivalDay] ?? 0));
   const closingAtArrival = Math.max(0, prep.stockBefore + (supply.receipts[prep.arrivalDay] ?? 0) + qty - demandOnArrival);
@@ -209,6 +223,7 @@ export function quoteOption(args: QuoteArgs): SupplierOptionDto {
   const denominator = nonNegInt(source.fact.supplierOtdDenominator);
   const otdRate = computeOtdRate(numerator, denominator);
   const summary = tradeoffText(source, prep, qty, variant, args.conditional);
+  const capped = Math.max(prep.rawNeedUnits, moq) > Math.floor(MAX_ORDER_QTY / pack) * pack;
   return {
     optionId: `${source.fact.supplierCode}:${prep.mode}:${variant}`,
     supplierCode: source.fact.supplierCode,
@@ -247,7 +262,7 @@ export function quoteOption(args: QuoteArgs): SupplierOptionDto {
     lateSensitivityExtraUnmetUnits: lateUnits,
     lateSensitivityExtraExposureCents: lateExposure,
     isRecommended: false,
-    tradeOffSummary: summary,
+    tradeOffSummary: capped ? `${summary} The order cap prevents meeting the full need or minimum order in whole packs.` : summary,
     tieBreakNote: null,
   };
 }
@@ -277,6 +292,7 @@ function nextPriceBreakQty(source: ResolvedSource, qBase: number, policy: Planni
   for (const tier of tiers) {
     if (tier.minQtyUnits <= qBase) continue;
     const qTier = roundUpToPack(tier.minQtyUnits, pack);
+    if (qTier < tier.minQtyUnits) break;
     if (qTier <= qBase) continue;
     if (qTier > policy.priceBreakMaxMultipleOfBase * qBase) break;
     const tierCost = selectPriceTier(tiers, qTier);
@@ -363,14 +379,18 @@ export function chooseWinner(
   options: readonly SupplierOptionDto[],
   policy: PlanningPolicy,
 ): { winner: SupplierOptionDto | null; tieBreakNote: string | null } {
-  const feasible = options.filter((option) => option.orderQtyUnits > 0);
+  const feasible = options.filter(
+    (option) => option.orderQtyUnits >= option.moqUnits && option.orderQtyUnits % option.packSizeUnits === 0,
+  );
   if (feasible.length === 0) return { winner: null, tieBreakNote: null };
   let minCost = feasible[0]?.totalDecisionCostCents ?? 0;
   for (const option of feasible) {
     if (option.totalDecisionCostCents < minCost) minCost = option.totalDecisionCostCents;
   }
-  const tolerance = Math.max(1, Math.abs(minCost)) * policy.otdTieBreakCostToleranceRatio;
-  const band = feasible.filter((option) => Math.abs(option.totalDecisionCostCents - minCost) <= tolerance + 1e-6);
+  const tolerance = Math.abs(minCost) * policy.otdTieBreakCostToleranceRatio;
+  const band = feasible.filter((option) =>
+    option.totalDecisionCostCents === minCost || option.totalDecisionCostCents - minCost < tolerance,
+  );
   band.sort((a, b) => {
     const otdA = a.otdRate ?? -1;
     const otdB = b.otdRate ?? -1;
@@ -384,13 +404,14 @@ export function chooseWinner(
   const otd = winner.otdRate === null ? "n/a" : `${winner.otdNumerator}/${winner.otdDenominator}`;
   const other = band.find((option) => option.optionId !== winner.optionId);
   const pct = Math.round(policy.otdTieBreakCostToleranceRatio * 100);
-  const note = `On-time delivery tie-break: ${winner.supplierName} (${otd}) wins within ${pct}% of the ${minCost} cent minimum decision cost${other ? ` over ${other.supplierName}` : ""}.`;
+  const note = `On-time delivery tie-break: ${winner.supplierName} (${otd}) wins the cost tie band (under ${pct}% above the ${formatUsdCents(minCost)} minimum decision cost)${other ? ` over ${other.supplierName}` : ""}.`;
   return { winner, tieBreakNote: note };
 }
 
-export function withOrderQty(args: {
+export function requoteOption(args: {
   option: SupplierOptionDto;
   qty: number;
+  arrivalDay: number;
   source: ResolvedSource;
   model: ForecastModel;
   supply: SupplyPicture;
@@ -400,7 +421,7 @@ export function withOrderQty(args: {
   conditional: boolean;
 }): SupplierOptionDto {
   const qty = Math.min(MAX_ORDER_QTY, nonNegInt(args.qty));
-  const arrivalDay = Math.max(1, args.option.arrivalDay);
+  const { arrivalDay } = args;
   const pre = simulatePhysical({
     startStock: args.supply.availableUnits,
     fromDay: 1,
@@ -411,9 +432,6 @@ export function withOrderQty(args: {
     retailContributionCents: args.model.retail.dto.unitContributionCents,
     dtcContributionCents: args.model.dtc.dto.unitContributionCents,
   });
-  const qBase = args.option.variant === "hold_reference" ? 0 : args.option.orderQtyUnits;
-  const breakQty = qBase > 0 ? nextPriceBreakQty(args.source, qBase, args.policy) : nextPriceBreakQty(args.source, Math.max(qty, 1), args.policy);
-  const variant: SupplierOptionDto["variant"] = qty <= 0 ? "hold_reference" : breakQty === qty ? "price_break" : "base";
   return quoteOption({
     prep: {
       source: args.source,
@@ -429,10 +447,11 @@ export function withOrderQty(args: {
       preArrivalRetail: pre.unmetRetail,
       preArrivalDtc: pre.unmetDtc,
       preArrivalExposureCents: pre.exposureCents,
+      preArrivalInventoryDays: pre.inventoryDays,
       rawNeedUnits: args.option.rawNeedUnits,
       safetyStockHorizonUnits: args.option.safetyStockHorizonUnits,
     },
-    variant,
+    variant: args.qty === args.option.orderQtyUnits ? args.option.variant : "base",
     orderQtyUnits: qty,
     model: args.model,
     supply: args.supply,

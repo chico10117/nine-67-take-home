@@ -4,16 +4,15 @@ import type {
   ProductPlanningFacts,
   SimulateRequest,
   SimulateResponseDto,
-  SupplierOptionDto,
 } from "@/contracts/inventory";
-import { addDaysIso, diffDaysIso, isIsoDate } from "./dates";
+import { addDaysIso, isIsoDate } from "./dates";
 import { planProduct } from "./evaluate";
-import { assertNoInvalidNumbers, clampHorizon, nonNegInt } from "./math";
-import { withOrderQty } from "./options";
+import { MAX_ORDER_QTY, assertNoInvalidNumbers, clampHorizon, nonNegInt, roundUpToPack } from "./math";
+import { chooseWinner, requoteOption } from "./options";
 import { credibleEta, projectBalance, simulatePhysical } from "./supply";
 
 export interface SupplierDelaySimulation {
-  supplierCode: string;
+  supplierCode: string | undefined;
   extraDelayDays: number;
   horizonDays: number;
   baselineFirstDeficitDay: number | null;
@@ -43,50 +42,33 @@ export function shiftCredibleLines(
   const next = lines.map((line) => {
     if (delay <= 0) return line;
     if (supplierCode !== undefined && line.supplierCode !== supplierCode) return line;
-    if (remainingUnits(line) <= 0) return line;
+    const remaining = remainingUnits(line);
+    if (remaining <= 0) return line;
     const eta = credibleEta(line, asOfDate);
     if (eta === null) return line;
-    const copy: OpenPoLineDto = { ...line, remainingUnits: remainingUnits(line) };
-    if (isIsoDate(line.confirmedEtaDate) && line.confirmedEtaDate >= asOfDate) {
-      copy.confirmedEtaDate = addDaysIso(line.confirmedEtaDate, delay);
-    } else if (line.confirmedEtaDate === null && isIsoDate(line.originalPromiseDate) && line.originalPromiseDate >= asOfDate) {
-      copy.originalPromiseDate = addDaysIso(line.originalPromiseDate, delay);
-    }
-    copy.effectiveEtaDate = addDaysIso(eta, delay);
-    copy.isLate = isIsoDate(copy.originalPromiseDate) && copy.originalPromiseDate < asOfDate;
-    copy.daysLate = copy.isLate ? Math.max(0, diffDaysIso(copy.originalPromiseDate, asOfDate)) : 0;
-    copy.isUncertainOverdue = false;
+    const delayedEta = addDaysIso(eta, delay);
     if (line.poNumber) affected.push(line.poNumber);
-    return copy;
+    return {
+      ...line,
+      remainingUnits: remaining,
+      confirmedEtaDate: delayedEta,
+      effectiveEtaDate: delayedEta,
+    };
   });
   return { lines: next, affectedPoNumbers: [...new Set(affected)].sort() };
-}
-
-function pickOption(
-  options: readonly SupplierOptionDto[],
-  supplierCode: string,
-  mode: ShippingMode,
-): SupplierOptionDto | null {
-  const forSupplier = options.filter((option) => option.supplierCode === supplierCode);
-  if (forSupplier.length === 0) return null;
-  let pool = forSupplier.filter((option) => option.mode === mode);
-  if (pool.length === 0) pool = forSupplier.filter((option) => option.mode === "standard");
-  if (pool.length === 0) pool = [...forSupplier];
-  const recommended = pool.find((option) => option.isRecommended && option.orderQtyUnits > 0);
-  if (recommended) return recommended;
-  const orders = pool
-    .filter((option) => option.orderQtyUnits > 0)
-    .sort((a, b) => a.totalDecisionCostCents - b.totalDecisionCostCents || a.orderQtyUnits - b.orderQtyUnits);
-  return orders[0] ?? pool[0] ?? null;
 }
 
 function normalizeRequest(input: SimulateRequest): SimulateRequest {
   const mode: ShippingMode = input.mode === "expedite" ? "expedite" : "standard";
   const extraDelayDays = Math.min(60, Math.max(0, Math.trunc(input.extraDelayDays ?? 0)));
   const applied: SimulateRequest = { mode, extraDelayDays };
+  if (input.delayScope !== undefined) applied.delayScope = input.delayScope;
+  if (input.includeConditionalReplacement !== undefined) {
+    applied.includeConditionalReplacement = input.includeConditionalReplacement;
+  }
   if (input.supplierCode !== undefined) applied.supplierCode = input.supplierCode;
   if (input.overrideOrderQtyUnits !== undefined) {
-    applied.overrideOrderQtyUnits = Math.min(1_000_000, Math.max(0, Math.trunc(input.overrideOrderQtyUnits)));
+    applied.overrideOrderQtyUnits = Math.min(MAX_ORDER_QTY, Math.max(0, Math.trunc(input.overrideOrderQtyUnits)));
   }
   return applied;
 }
@@ -100,41 +82,73 @@ export function simulateProduct(
   const applied = normalizeRequest(input);
   const asOf = isIsoDate(asOfDate) ? asOfDate : DEFAULT_AS_OF_DATE;
   const baseline = planProduct(facts, asOf, policy);
-  const shifted = shiftCredibleLines(
-    Array.isArray(facts.openPoLines) ? facts.openPoLines : [],
-    asOf,
-    applied.extraDelayDays,
-    applied.supplierCode,
+  const supportsMode = baseline.result.supplierOptions.some((option) =>
+    option.mode === applied.mode && (applied.supplierCode === undefined || option.supplierCode === applied.supplierCode),
   );
-  const delayed = planProduct({ ...facts, openPoLines: shifted.lines }, asOf, policy);
-  const supplierCode = applied.supplierCode ?? delayed.result.summary.recommendedSupplierCode;
-  const picked = pickOption(delayed.result.supplierOptions, supplierCode, applied.mode);
-  const source = picked ? delayed.sources.find((item) => item.fact.supplierCode === picked.supplierCode) ?? null : null;
-  const selected =
-    picked && source && applied.overrideOrderQtyUnits !== undefined
-      ? withOrderQty({
-          option: picked,
-          qty: applied.overrideOrderQtyUnits,
-          source,
-          model: delayed.model,
-          supply: delayed.supply,
-          horizon: delayed.horizon,
-          asOfDate: asOf,
-          policy,
-          conditional: delayed.result.summary.recommendedAction === "confirm_or_expedite_po",
-        })
-      : picked;
-  const supplierOptions = delayed.result.supplierOptions.map((option) => {
-    if (!selected || !picked || option.optionId !== picked.optionId) {
-      return { ...option, isRecommended: false };
+  let scenarioWarning: string | null = null;
+  if (!supportsMode && applied.mode === "expedite") {
+    scenarioWarning = applied.supplierCode
+      ? `${applied.supplierCode} does not offer expedite shipping.`
+      : "No approved supplier offers expedite shipping.";
+  }
+  const scope = applied.delayScope ?? "both";
+  const shifted = supportsMode && scope !== "proposed_receipt" && applied.extraDelayDays > 0
+    ? shiftCredibleLines(facts.openPoLines, asOf, applied.extraDelayDays, applied.supplierCode)
+    : null;
+  const delayed = shifted ? planProduct({ ...facts, openPoLines: shifted.lines }, asOf, policy) : baseline;
+  const supplierOptions = [...delayed.result.supplierOptions];
+  const pool = supplierOptions.filter((option) =>
+    option.mode === applied.mode && (applied.supplierCode === undefined || option.supplierCode === applied.supplierCode),
+  );
+  const allowReplacement =
+    baseline.result.summary.recommendedQtyUnits > 0 ||
+    applied.supplierCode !== undefined ||
+    applied.overrideOrderQtyUnits !== undefined ||
+    applied.mode === "expedite" ||
+    applied.includeConditionalReplacement === true;
+  const picked = allowReplacement ? chooseWinner(pool, policy).winner ?? pool[0] ?? null : null;
+  let selected = picked;
+  if (picked) {
+    const qty = applied.overrideOrderQtyUnits ?? (
+      picked.variant === "hold_reference" && picked.rawNeedUnits > 0
+        ? roundUpToPack(Math.max(picked.rawNeedUnits, picked.moqUnits), picked.packSizeUnits)
+        : picked.orderQtyUnits
+    );
+    const modeOptions = pool.filter((option) => option.supplierCode === picked.supplierCode);
+    const matching = modeOptions.find((option) => option.orderQtyUnits === qty);
+    const reference = matching ?? picked;
+    const source = delayed.sources.find((item) => item.fact.supplierCode === picked.supplierCode);
+    const arrivalDay = picked.arrivalDay + (scope === "existing_pos" || qty === 0 ? 0 : applied.extraDelayDays);
+    if (source && (!matching || arrivalDay !== matching.arrivalDay)) {
+      const quote = requoteOption({
+        option: reference,
+        qty,
+        arrivalDay,
+        source,
+        model: delayed.model,
+        supply: delayed.supply,
+        horizon: delayed.horizon,
+        asOfDate: asOf,
+        policy,
+        conditional: delayed.result.summary.recommendedAction === "confirm_or_expedite_po" &&
+          applied.overrideOrderQtyUnits === undefined,
+      });
+      selected = { ...quote, optionId: `${quote.optionId}:${matching ? "delay" : "override"}` };
+      supplierOptions.push(selected);
+    } else {
+      selected = reference;
     }
-    return { ...selected, isRecommended: true };
-  });
-  const selectedInList = supplierOptions.find((option) => option.isRecommended) ?? selected;
-  const orderQty = selectedInList?.orderQtyUnits ?? 0;
+    const violations: string[] = [];
+    if (qty > 0 && qty < picked.moqUnits) violations.push(`minimum order quantity (MOQ) of ${picked.moqUnits} units`);
+    if (qty > 0 && qty % picked.packSizeUnits !== 0) violations.push(`pack size multiple of ${picked.packSizeUnits} units`);
+    if (violations.length > 0) {
+      scenarioWarning = `The simulated quantity of ${qty} units does not meet the ${violations.join(" or ")} for ${picked.supplierCode}.`;
+    }
+  }
+  const orderQty = selected?.orderQtyUnits ?? 0;
   const projected = projectBalance({
     asOfDate: asOf,
-    horizon: delayed.balanceHorizon,
+    horizon: Math.max(delayed.balanceHorizon, selected && orderQty > 0 ? selected.arrivalDay : 0),
     opening: delayed.supply.availableUnits,
     receipts: delayed.supply.receipts,
     poNumbers: delayed.supply.poNumbers,
@@ -142,8 +156,8 @@ export function simulateProduct(
     dtcDaily: delayed.model.dtcDaily,
     safetyStockUnits: delayed.safetyStockUnits,
     extraReceipt:
-      selectedInList && orderQty > 0
-        ? { day: selectedInList.arrivalDay, units: orderQty, label: "SIMULATED-ORDER" }
+      selected && orderQty > 0
+        ? { day: selected.arrivalDay, units: orderQty, label: "SIMULATED-ORDER" }
         : null,
   });
   const exposure = simulatePhysical({
@@ -153,7 +167,7 @@ export function simulateProduct(
     retailDaily: delayed.model.retailDaily,
     dtcDaily: delayed.model.dtcDaily,
     receipts: delayed.supply.receipts,
-    orderDay: orderQty > 0 ? selectedInList?.arrivalDay ?? null : null,
+    orderDay: orderQty > 0 ? selected?.arrivalDay ?? null : null,
     orderQty,
     retailContributionCents: delayed.model.retail.dto.unitContributionCents,
     dtcContributionCents: delayed.model.dtc.dto.unitContributionCents,
@@ -167,7 +181,8 @@ export function simulateProduct(
     simulatedFirstDeficitDay: projected.firstDeficitDay,
     baselineExposure30dCents: baseline.result.summary.exposure30dCents,
     simulatedExposure30dCents: exposure.exposureCents,
-    selectedOption: selectedInList,
+    selectedOption: selected,
+    scenarioWarning,
     supplierOptions,
     simulatedBalance: projected.points,
   };
@@ -194,7 +209,7 @@ function horizonUnmet(bundle: ReturnType<typeof planProduct>, horizonDays: numbe
 
 export function simulateSupplierDelay(
   facts: ProductPlanningFacts,
-  supplierCode: string,
+  supplierCode: string | undefined,
   extraDelayDays: number,
   horizonDays = 30,
   asOfDate: string = DEFAULT_AS_OF_DATE,
