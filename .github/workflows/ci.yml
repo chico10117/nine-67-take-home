@@ -75,6 +75,19 @@ jobs:
 
       - name: Playwright E2E smoke
         if: hashFiles('e2e/**/*.spec.ts') != ''
+        env:
+          E2E_BASE_URL: http://localhost:3000
+          OPENAI_API_KEY: ""
         run: |
           npx playwright install --with-deps chromium
+          npm run start > /tmp/next-e2e.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; wait "$SERVER_PID" 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:3000/api/health > /dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://localhost:3000/api/health > /dev/null
           npm run test:e2e

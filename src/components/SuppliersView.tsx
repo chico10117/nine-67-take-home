@@ -3,10 +3,9 @@
 import { Fragment, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Download } from "lucide-react";
 import type { SupplierSummaryDto, SuppliersResponseDto } from "@/contracts";
-import { DATA_SOURCE_MODE } from "@/lib/data-source";
 import { buildCsv, downloadCsv, formatCurrencyCents, formatDecimal, formatOtd, formatShortDate, formatUnits } from "@/lib/format";
 import { PoTable } from "./SkuDetailContent";
-import { buttonClass, cx, inputClass, Tag } from "./ui";
+import { buttonClass, cx, inputClass } from "./ui";
 
 type SortKey = "overdue_exposure" | "otd_asc" | "late_lines";
 
@@ -146,7 +145,7 @@ export function SuppliersView({ data }: { data: SuppliersResponseDto }) {
         )}
         <div className="flex flex-wrap items-center gap-3 border-t border-hairline px-4 py-2.5 text-[11.5px] text-ink-3 lg:px-5">
           <span>OTD always shows its sample (n/d). Open overdue lines count as misses. Confirmed ETAs never overwrite the original promise.</span>
-          {DATA_SOURCE_MODE === "fixture" ? <Tag>Fixture data · {data.suppliers.length} suppliers</Tag> : null}
+          <span className="tabular-nums ml-auto">{data.suppliers.length} suppliers · snapshot {formatShortDate(data.asOfDate)}</span>
         </div>
       </section>
     </div>

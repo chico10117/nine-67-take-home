@@ -4,13 +4,14 @@ import { useCallback, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { ArrowRight } from "lucide-react";
 import type { InventoryListResponseDto, SnapshotSummaryDto } from "@/contracts";
+import type { SupplierOption } from "@/lib/data-source";
 import { formatCurrencyCents, formatDecimal, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
 import { AskPanel } from "./AskPanel";
 import { InventoryTable } from "./InventoryTable";
 import { SkuDetailDrawer } from "./SkuDetailDrawer";
 import { cx } from "./ui";
 
-export function MorningCockpit({ snapshot, initialList }: { snapshot: SnapshotSummaryDto; initialList: InventoryListResponseDto }) {
+export function MorningCockpit({ snapshot, initialList, suppliers }: { snapshot: SnapshotSummaryDto; initialList: InventoryListResponseDto; suppliers: readonly SupplierOption[] }) {
   const [openSku, setOpenSku] = useState<string | null>(null);
   const closeDrawer = useCallback(() => setOpenSku(null), []);
   const retail = snapshot.channels.find((c) => c.channel === "retail");
@@ -63,7 +64,7 @@ export function MorningCockpit({ snapshot, initialList }: { snapshot: SnapshotSu
 
       <AskPanel onOpenSku={setOpenSku} />
 
-      <InventoryTable initial={initialList} snapshot={snapshot} onOpenSku={setOpenSku} activeSku={openSku} />
+      <InventoryTable initial={initialList} snapshot={snapshot} suppliers={suppliers} onOpenSku={setOpenSku} activeSku={openSku} />
 
       <p className="tabular-nums text-[11px] text-ink-3">
         Snapshot {snapshot.snapshotId} · seed {snapshot.seed} · avg daily inventory {formatCurrencyCents(snapshot.avgDailyInventoryValueCents, { compact: true })} · trailing-year COGS {formatCurrencyCents(snapshot.annualStandardCogsCents, { compact: true })} · {formatUnits(snapshot.totalSuppliers)} suppliers

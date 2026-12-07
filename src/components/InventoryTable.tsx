@@ -1,9 +1,9 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Download, Search, X } from "lucide-react";
 import type { CategoryCode, InventoryListItemDto, InventoryListQuery, InventoryListResponseDto, PriorityReason, SnapshotSummaryDto } from "@/contracts";
-import { DATA_SOURCE_MODE, getFilterOptions, getInventoryList, type InventoryListParams } from "@/lib/data-source";
+import { describeError, getCategoryOptions, getInventoryList, type InventoryListParams, type SupplierOption } from "@/lib/data-source";
 import {
   ACTION_LABELS,
   buildCsv,
@@ -59,23 +59,30 @@ function toParams(f: Filters, override: Partial<InventoryListParams> = {}): Inve
   };
 }
 
-export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { initial: InventoryListResponseDto; snapshot: SnapshotSummaryDto; onOpenSku: (sku: string) => void; activeSku: string | null }) {
+export function InventoryTable({ initial, snapshot, suppliers, onOpenSku, activeSku }: { initial: InventoryListResponseDto; snapshot: SnapshotSummaryDto; suppliers: readonly SupplierOption[]; onOpenSku: (sku: string) => void; activeSku: string | null }) {
   const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
   const [query, setQuery] = useState("");
   const [data, setData] = useState<InventoryListResponseDto>(initial);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const options = useMemo(() => getFilterOptions(), []);
+  const categories = useMemo(() => getCategoryOptions(), []);
+  const skipInitialFetch = useRef(true);
 
-  // Debounce free-text search
+  // Debounce free-text search (~200ms) before hitting /api/inventory.
   useEffect(() => {
-    const t = window.setTimeout(() => setFilters((f) => (f.q === query ? f : { ...f, q: query, page: 1 })), 160);
+    const t = window.setTimeout(() => setFilters((f) => (f.q === query.trim() ? f : { ...f, q: query.trim(), page: 1 })), 200);
     return () => window.clearTimeout(t);
   }, [query]);
 
   useEffect(() => {
+    // The server already rendered page 1 with default filters — don't refetch it on mount.
+    if (skipInitialFetch.current) {
+      skipInitialFetch.current = false;
+      return;
+    }
     let active = true;
     setLoading(true);
     getInventoryList(toParams(filters))
@@ -84,7 +91,7 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
         setData(res);
         setError(null);
       })
-      .catch(() => active && setError("Could not load inventory. Check your connection and retry."))
+      .catch((err: unknown) => active && setError(describeError(err, "Could not load inventory. Check your connection and retry.")))
       .finally(() => active && setLoading(false));
     return () => {
       active = false;
@@ -110,6 +117,7 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
 
   async function exportCsv() {
     setExporting(true);
+    setExportError(null);
     try {
       const all = await getInventoryList(toParams(filters, { page: 1, pageSize: 200 }));
       const headers = ["Rank", "SKU", "Product", "Category", "Primary supplier", "Primary channel", "Priority score", "Primary reason", "Secondary flags", "Why today", "Available units", "Firm inbound units", "Uncertain overdue units", "Days of supply", "First deficit date", "30d contribution exposure (USD)", "Excess units", "Excess at standard cost (USD)", "Recommended action", "Recommended qty (units)", "Recommended supplier", "Mode", "Order cash (USD)", "Action deadline"];
@@ -119,6 +127,8 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
         i.exposure30dCents / 100, i.excessUnits, i.excessValueCents / 100, ACTION_LABELS[i.recommendedAction], i.recommendedQtyUnits, i.recommendedSupplierCode, i.recommendedMode, i.recommendedOrderCashCents / 100, i.actionDeadlineDate,
       ]);
       downloadCsv(`meridian-priority-${all.asOfDate}.csv`, buildCsv(headers, rows));
+    } catch (err: unknown) {
+      setExportError(describeError(err, "CSV export failed. Please retry."));
     } finally {
       setExporting(false);
     }
@@ -156,8 +166,8 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
                 className={cx(inputClass, "w-full pl-8")}
               />
             </div>
-            <FilterSelect id="f-cat" label="Category" value={filters.category} onChange={(v) => update({ category: v as CategoryCode | "" })} options={[{ value: "", label: "All categories" }, ...options.categories.map((c) => ({ value: c.code, label: c.label }))]} />
-            <FilterSelect id="f-sup" label="Supplier" value={filters.supplierCode} onChange={(v) => update({ supplierCode: v })} options={[{ value: "", label: "All suppliers" }, ...options.suppliers.map((s) => ({ value: s.code, label: `${s.code} · ${s.name}` }))]} />
+            <FilterSelect id="f-cat" label="Category" value={filters.category} onChange={(v) => update({ category: v as CategoryCode | "" })} options={[{ value: "", label: "All categories" }, ...categories.map((c) => ({ value: c.code, label: c.label }))]} />
+            <FilterSelect id="f-sup" label="Supplier" value={filters.supplierCode} onChange={(v) => update({ supplierCode: v })} options={[{ value: "", label: "All suppliers" }, ...suppliers.map((s) => ({ value: s.code, label: `${s.code} · ${s.name}` }))]} />
             <FilterSelect id="f-ch" label="Channel" value={filters.channel} onChange={(v) => update({ channel: v === "retail" || v === "dtc" ? v : "all" })} options={[{ value: "all", label: "All channels" }, { value: "retail", label: "Retail" }, { value: "dtc", label: "DTC" }]} />
             <FilterSelect id="f-sort" label="Sort by" value={filters.sort} onChange={(v) => update({ sort: v })} options={SORTS.map((s) => ({ value: s.value, label: s.label }))} />
             <button type="button" onClick={exportCsv} disabled={exporting || data.totalMatching === 0} className={cx(buttonClass.secondary, "ml-auto")}>
@@ -190,10 +200,17 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
         </div>
       </div>
 
+      {exportError ? (
+        <div className="px-4 pt-3">
+          <ErrorBanner message={exportError} onRetry={() => void exportCsv()} />
+        </div>
+      ) : null}
       {error ? (
         <div className="p-4">
           <ErrorBanner message={error} onRetry={() => setAttempt((a) => a + 1)} />
         </div>
+      ) : loading ? (
+        <TableRowsSkeleton rows={Math.min(8, Math.max(3, data.items.length))} />
       ) : data.totalMatching === 0 ? (
         <div className="flex flex-col items-center gap-2 px-4 py-14 text-center">
           <p className="font-display text-[17px] font-semibold">No SKUs match these filters</p>
@@ -203,7 +220,7 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
           </button>
         </div>
       ) : (
-        <div className={cx("transition-opacity", loading && "opacity-60")} aria-busy={loading}>
+        <div>
           <DesktopTable items={data.items} rankOffset={start - 1} onOpenSku={onOpenSku} activeSku={activeSku} />
           <MobileCards items={data.items} rankOffset={start - 1} onOpenSku={onOpenSku} />
         </div>
@@ -217,7 +234,6 @@ export function InventoryTable({ initial, snapshot, onOpenSku, activeSku }: { in
               <button type="button" onClick={clearAll} className="ml-2 text-brand underline underline-offset-2">Clear filters</button>
             ) : null}
           </span>
-          {DATA_SOURCE_MODE === "fixture" ? <Tag title="T3 fixture adapter — live API serves all 200 SKUs">Fixture data · pinned demo SKUs</Tag> : null}
         </div>
         <div className="flex items-center gap-2">
           <label htmlFor="page-size" className="text-ink-3">Rows</label>
@@ -338,6 +354,8 @@ function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: read
           {items.map((item, idx) => (
             <tr
               key={item.sku}
+              data-testid="priority-row"
+              data-sku={item.sku}
               onClick={() => onOpenSku(item.sku)}
               className={cx("cursor-pointer border-b border-hairline align-top transition-colors hover:bg-subtle/70", activeSku === item.sku && "bg-brand-soft/60")}
             >
@@ -384,7 +402,7 @@ function MobileCards({ items, rankOffset, onOpenSku }: { items: readonly Invento
   return (
     <ul className="divide-y divide-hairline md:hidden">
       {items.map((item, idx) => (
-        <li key={item.sku}>
+        <li key={item.sku} data-testid="priority-row" data-sku={item.sku}>
           <button type="button" onClick={() => onOpenSku(item.sku)} className="block w-full px-4 py-3 text-left active:bg-subtle">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
@@ -415,6 +433,23 @@ function MobileCards({ items, rankOffset, onOpenSku }: { items: readonly Invento
         </li>
       ))}
     </ul>
+  );
+}
+
+function TableRowsSkeleton({ rows }: { rows: number }) {
+  return (
+    <div aria-busy="true" aria-label="Loading SKUs" data-testid="inventory-loading">
+      {Array.from({ length: rows }, (_, i) => (
+        <div key={i} className="grid grid-cols-[60px_1fr_90px] gap-4 border-b border-hairline px-4 py-4 md:grid-cols-[80px_1fr_1fr_100px_100px_140px] md:px-5">
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+          <Skeleton className="h-8" />
+          <Skeleton className="hidden h-8 md:block" />
+          <Skeleton className="hidden h-8 md:block" />
+          <Skeleton className="hidden h-8 md:block" />
+        </div>
+      ))}
+    </div>
   );
 }
 

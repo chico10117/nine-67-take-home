@@ -1,13 +1,26 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import { ShieldCheck } from "lucide-react";
+import { getServerSession, sanitizeNextPath } from "@/access";
 import { MeridianMark } from "@/components/AppShell";
 import { LoginForm } from "@/components/LoginForm";
 import { DEFAULT_AS_OF_DATE, POLICY_VERSION } from "@/contracts";
 import { formatShortDate } from "@/lib/format";
 
+export const dynamic = "force-dynamic";
+
 export const metadata: Metadata = { title: "Sign in · Meridian Inventory Intelligence" };
 
-export default function LoginPage() {
+interface LoginPageProps {
+  searchParams: Promise<{ next?: string | string[] }>;
+}
+
+export default async function LoginPage({ searchParams }: LoginPageProps) {
+  const rawNext = (await searchParams).next;
+  const nextPath = sanitizeNextPath(Array.isArray(rawNext) ? rawNext[0] : rawNext);
+  const user = await getServerSession();
+  if (user) redirect(nextPath);
+
   return (
     <main className="flex min-h-screen items-center justify-center px-4 py-10">
       <div className="grid w-full max-w-[920px] overflow-hidden rounded-[3px] border border-hairline bg-card md:grid-cols-[1.1fr_1fr]">
@@ -41,7 +54,7 @@ export default function LoginPage() {
           <h2 id="signin-heading" className="font-display text-[22px] font-semibold text-ink">Sign in</h2>
           <p className="mt-1 text-[13px] text-ink-3">Use the demo credentials provided to you separately.</p>
           <div className="mt-6">
-            <LoginForm />
+            <LoginForm nextPath={nextPath} />
           </div>
           <p className="mt-8 flex gap-2 border-t border-hairline pt-4 text-[11.5px] leading-snug text-ink-3">
             <ShieldCheck size={15} aria-hidden className="mt-px shrink-0 text-healthy" />
