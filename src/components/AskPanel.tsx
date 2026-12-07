@@ -11,7 +11,7 @@ import {
   History,
   Loader2,
   MessageSquare,
-  RotateCcw,
+  Plus,
   Square,
   Trash2,
   X,
@@ -686,7 +686,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
             onClick={() => handleResetThread(true)}
             className="inline-flex items-center gap-1 text-[11.5px] font-medium text-brand hover:underline hover:underline-offset-2"
           >
-            <RotateCcw size={12} aria-hidden /> New thread
+            <Plus size={13} aria-hidden /> New thread
           </button>
           <button
             type="button"
