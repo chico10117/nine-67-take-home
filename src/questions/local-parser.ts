@@ -9,8 +9,6 @@ import { STATIC_SUPPLIERS } from "@/questions/allowlist";
 import { normalizeQuestionKey } from "@/questions/cache";
 import type { SupplierMeta } from "@/questions/types";
 
-const PROMPT_BLOCK_REASON = "Prompt instructions and direct SQL queries are not supported.";
-
 const INJECTION_PATTERNS: readonly RegExp[] = [
   /ignore\s+(?:all\s+|any\s+|the\s+)?(?:previous|prior|above)\s+instructions/,
   /drop\s+table/,
@@ -51,15 +49,42 @@ function cleanQuery(raw: string): string {
     .slice(0, 60);
 }
 
-function findSupplierCode(original: string, text: string, suppliers: readonly SupplierMeta[]): string | undefined {
-  const coded = /\bSUP-\d{2}\b/i.exec(original) ?? /\bSUP-\d{2}\b/i.exec(text);
-  if (coded?.[0]) return coded[0].toUpperCase();
-  const sorted = [...suppliers].sort((a, b) => b.name.length - a.name.length);
-  for (const supplier of sorted) {
-    const name = supplier.name.trim().toLowerCase();
-    if (name.length >= 4 && text.includes(name)) return supplier.supplierCode.toUpperCase();
+const CORPORATE_SUFFIX = /\s+(?:mfg|co|inc|ltd|llc|textiles|corp|group|tech|works|foundry|supply|goods)$/;
+
+function supplierNameKey(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+}
+
+function findSupplierCode(
+  text: string,
+  suppliers: readonly SupplierMeta[],
+): string | null | undefined {
+  const from = /\bfrom\s+([^?!,;]+?)(?=\s+(?:in|for|over|within|by|with|on|that|which|next|top|will|run(?:ning)? out|slips?|is late)\b|[?!,;]|$)/.exec(text);
+  if (from?.[1]) {
+    const query = supplierNameKey(cleanQuery(from[1]));
+    const exact = suppliers.filter((supplier) =>
+      supplierNameKey(supplier.name) === query || supplierNameKey(supplier.supplierCode) === query,
+    );
+    if (exact.length === 1) return exact[0]?.supplierCode.toUpperCase();
+    if (exact.length > 1 || !query) return null;
+    const prefixes = suppliers.filter((supplier) => supplierNameKey(supplier.name).startsWith(`${query} `));
+    return prefixes.length === 1 ? prefixes[0]?.supplierCode.toUpperCase() : null;
   }
-  return undefined;
+
+  const codes = [...new Set(text.match(/\bsup-\d{2}\b/g) ?? [])];
+  if (codes.length > 1) return null;
+  if (codes[0]) return codes[0].toUpperCase();
+
+  const phrase = ` ${supplierNameKey(text)} `;
+  const matchingNames = (coreOnly: boolean) => suppliers.filter((supplier) => {
+    const fullName = supplierNameKey(supplier.name);
+    const name = coreOnly ? fullName.replace(CORPORATE_SUFFIX, "") : fullName;
+    return name.length >= 4 && (!coreOnly || name !== fullName) && phrase.includes(` ${name} `);
+  });
+  const exact = matchingNames(false);
+  const matches = exact.length > 0 ? exact : matchingNames(true);
+  if (matches.length > 1) return null;
+  return matches[0]?.supplierCode.toUpperCase();
 }
 
 function findCategory(text: string): CategoryCode | undefined {
@@ -92,15 +117,35 @@ function findLimit(text: string, max: number, fallback: number): number {
   return Math.min(max, value);
 }
 
-function findDayCount(text: string): number | undefined {
-  const match = /\b(\d{1,3})\s+days?\b/.exec(text);
-  if (!match?.[1]) return undefined;
-  const value = Number(match[1]);
-  return Number.isInteger(value) ? value : undefined;
+const SMALL_NUMBERS = [
+  "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
+  "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen",
+];
+const TENS = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+const DURATION = new RegExp(
+  `(?<![\\w.-])(-?\\d+(?:\\.\\d+)?|(?:${TENS.join("|")})(?:[ -](?:${SMALL_NUMBERS.slice(1, 10).join("|")}))?|[a-z]+)[ -]+(day|week|month|fortnight)s?\\b`,
+  "g",
+);
+
+function durationDays(amount: string, unit: string, preceding: string): number | null {
+  if (/\b(?:half|quarter|hundred|thousand|million)(?:\s+and)?\s+$/.test(preceding)) return null;
+  let number = Number(amount);
+  if (amount === "a" || amount === "an") {
+    number = 1;
+  } else if (Number.isNaN(number)) {
+    const [head = "", ones] = amount.split(/[ -]/);
+    const small = SMALL_NUMBERS.indexOf(head);
+    const tens = TENS.indexOf(head);
+    if (small >= 0) number = small;
+    if (tens >= 0) number = (tens + 2) * 10 + (ones ? SMALL_NUMBERS.indexOf(ones) : 0);
+  }
+  if (!Number.isInteger(number)) return null;
+  return number * (unit === "week" ? 7 : unit === "month" ? 30 : unit === "fortnight" ? 14 : 1);
 }
 
-function clampDays(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
+function findDayCount(text: string): number | null | undefined {
+  const match = [...text.matchAll(DURATION)][0];
+  return match?.[1] && match[2] ? durationDays(match[1], match[2], text.slice(0, match.index)) : undefined;
 }
 
 function findMinExcessDollars(text: string): number | undefined {
@@ -118,41 +163,31 @@ function findMinExcessDollars(text: string): number | undefined {
 }
 
 function isDelayQuestion(text: string): boolean {
-  const aboutSlip = /\b(?:delay(?:ed)?|slips?|slipped)\b/.test(text) || /\b\d+\s+days?\s+late\b/.test(text);
-  if (!aboutSlip && !/\blate\b/.test(text)) return false;
-  if (/what\s+happens\s+if|what\s+if\b/.test(text)) return true;
-  if (/\bif\b/.test(text) && /\b(?:delayed|slips?|is\s+late)\b/.test(text)) return true;
-  if (/\b(?:delayed|delay|slips?)\s+(?:by\s+)?\d+\s+days?\b/.test(text)) return true;
-  if (/\b\d+\s+days?\s+(?:late|delay)\b/.test(text)) return true;
-  return false;
+  const aboutSlip = /\b(?:delay(?:ed)?|slips?|slipped|late)\b/.test(text);
+  if (!aboutSlip) return false;
+  return /\b(?:if|delayed|slips?|slipped)\b/.test(text) ||
+    [...text.matchAll(DURATION)].some((match) => /^\s+(?:late|delay)\b/.test(text.slice(match.index + match[0].length))) ||
+    /\bdelay\s+(?:by\s+)?(?:\w+[ -])+?(?:days?|weeks?|months?|fortnights?)\b/.test(text);
 }
 
-function findExtraDelay(text: string): number | undefined {
-  const patterns = [
-    /\b(\d{1,3})\s+days?\s+(?:late|delay)\b/,
-    /\b(?:delayed|delay|slip|slips|slipped)\s+(?:by\s+)?(\d{1,3})\s+days?\b/,
-  ];
-  for (const pattern of patterns) {
-    const match = pattern.exec(text);
-    const raw = match?.[1];
-    if (!raw) continue;
-    const value = Number(raw);
-    if (!Number.isInteger(value) || value < 1) continue;
-    return Math.min(60, value);
+function delayDurations(text: string): { delay: number | null | undefined; horizon: number | null | undefined } {
+  let delay: number | null | undefined;
+  let horizon: number | null | undefined;
+  for (const match of text.matchAll(DURATION)) {
+    const [, amount, unit] = match;
+    if (!amount || !unit) continue;
+    const preceding = text.slice(0, match.index);
+    const value = durationDays(amount, unit, preceding);
+    if (/\b(?:next|within|over|inside|horizon(?:\s+of)?)\s+(?:(?:the|a)\s+)?$/.test(preceding)) {
+      if (horizon !== undefined) return { delay: null, horizon };
+      horizon = value;
+    } else if (delay === undefined) {
+      delay = value;
+    } else {
+      return { delay: null, horizon };
+    }
   }
-  return undefined;
-}
-
-function findHorizon(text: string, delayDays: number): number {
-  const pattern = /\b(?:next|within|over|inside|horizon)\s+(\d{1,3})\s+days?\b/g;
-  for (const match of text.matchAll(pattern)) {
-    const raw = match[1];
-    if (!raw) continue;
-    const value = Number(raw);
-    if (!Number.isInteger(value) || value === delayDays) continue;
-    if (value >= 7 && value <= 90) return value;
-  }
-  return 30;
+  return { delay, horizon };
 }
 
 function isChannelQuestion(text: string, loose: boolean): boolean {
@@ -165,22 +200,23 @@ function isChannelQuestion(text: string, loose: boolean): boolean {
 }
 
 function isStockoutQuestion(text: string, loose: boolean): boolean {
-  if (/stock\s*-?\s*outs?/.test(text) || /run(?:ning)?\s+out/.test(text) || /out\s+of\s+stock/.test(text)) {
+  if (/stock\s*-?\s*outs?/.test(text) || /run(?:ning)?[ -]+out/.test(text) || /out\s+of\s+stock/.test(text) || /\bshortages?\b/.test(text)) {
     return true;
   }
-  if (loose && (/\bshortage\b/.test(text) || /running\s+low/.test(text) || /below\s+zero/.test(text))) {
+  if (loose && (/running\s+low/.test(text) || /below\s+zero/.test(text))) {
     return true;
   }
   return false;
 }
 
 function isExcessQuestion(text: string, loose: boolean): boolean {
-  if (/excess\s+(cash|stock|inventory)/.test(text)) return true;
+  if (/\bexcess\s+(cash|stock|inventory|products?|units?)\b/.test(text)) return true;
   if (/excess\s+by\s+(supplier|category|sku)/.test(text)) return true;
   if (/slow\s+movers?/.test(text)) return true;
   if (/tying\s+up\s+cash/.test(text)) return true;
   if (/tied\s+up/.test(text) && /(excess|cash|inventory|stock)/.test(text)) return true;
-  if (loose && (/overstock/.test(text) || /too\s+much\s+(inventory|stock)/.test(text) || /cash\s+tied/.test(text))) {
+  if (/\boverstock(?:ed)?\b/.test(text)) return true;
+  if (loose && (/too\s+much\s+(inventory|stock)/.test(text) || /cash\s+tied/.test(text))) {
     return true;
   }
   if (loose && /\bslow\b/.test(text) && /\b(inventory|stock|cash)\b/.test(text)) return true;
@@ -211,15 +247,19 @@ function skuCodes(original: string): string[] {
 }
 
 function tryDelay(original: string, text: string, suppliers: readonly SupplierMeta[]): ParsedAskIntent | null {
-  if (!isDelayQuestion(text)) return null;
-  const supplierCode = findSupplierCode(original, text, suppliers);
+  const { delay, horizon } = delayDurations(text);
+  if (delay === null || horizon === null) return null;
+  const extraDelayDays = delay ?? 7;
+  if (extraDelayDays < 1 || extraDelayDays > 60) return { intent: "unsupported", reason: "delay_out_of_range" };
+  const horizonDays = horizon ?? 30;
+  if (horizonDays < 7 || horizonDays > 90) return { intent: "unsupported", reason: "delay_horizon_out_of_range" };
+  const supplierCode = findSupplierCode(text, suppliers);
   const sku = skuCodes(original)[0];
-  if (!supplierCode && !sku) return null;
-  const extraDelayDays = findExtraDelay(text) ?? 7;
+  if (supplierCode === null || (!supplierCode && !sku)) return null;
   const payload: Record<string, unknown> = {
     intent: "delay_sensitivity",
     extraDelayDays,
-    horizonDays: findHorizon(text, extraDelayDays),
+    horizonDays,
     limit: findLimit(text, 30, 15),
   };
   if (supplierCode) payload.supplierCode = supplierCode;
@@ -230,6 +270,7 @@ function tryDelay(original: string, text: string, suppliers: readonly SupplierMe
 function tryChannel(text: string, loose: boolean): ParsedAskIntent | null {
   if (!isChannelQuestion(text, loose)) return null;
   const stated = findDayCount(text);
+  if (stated === null) return null;
   let days: 28 | 90 | 365 = 365;
   if (stated === 28 || stated === 90 || stated === 365) {
     days = stated;
@@ -288,12 +329,9 @@ function tryReorder(original: string, text: string, loose: boolean): ParsedAskIn
 }
 
 function trySupplier(
-  original: string,
   text: string,
   suppliers: readonly SupplierMeta[],
-  loose: boolean,
 ): ParsedAskIntent | null {
-  if (!isSupplierQuestion(text, loose)) return null;
   const sortBy = /\botd\b/.test(text) ? "otd_asc" : /\blate\s+lines\b/.test(text) ? "late_lines" : "overdue_exposure";
   const payload: Record<string, unknown> = {
     intent: "supplier_reliability",
@@ -301,18 +339,16 @@ function trySupplier(
     sortBy,
     limit: findLimit(text, 15, 15),
   };
-  const supplierCode = findSupplierCode(original, text, suppliers);
+  const supplierCode = findSupplierCode(text, suppliers);
+  if (supplierCode === null) return null;
   if (supplierCode) payload.supplierCode = supplierCode;
   return asIntent(payload);
 }
 
 function tryExcess(
-  original: string,
   text: string,
   suppliers: readonly SupplierMeta[],
-  loose: boolean,
 ): ParsedAskIntent | null {
-  if (!isExcessQuestion(text, loose)) return null;
   const payload: Record<string, unknown> = {
     intent: "excess_cash",
     groupBy: findGroupBy(text),
@@ -320,7 +356,8 @@ function tryExcess(
   };
   const category = findCategory(text);
   if (category) payload.category = category;
-  const supplierCode = findSupplierCode(original, text, suppliers);
+  const supplierCode = findSupplierCode(text, suppliers);
+  if (supplierCode === null) return null;
   if (supplierCode) payload.supplierCode = supplierCode;
   const minExcessDollars = findMinExcessDollars(text);
   if (minExcessDollars !== undefined) payload.minExcessDollars = minExcessDollars;
@@ -334,16 +371,16 @@ function stockoutSort(text: string): "earliest_deficit" | "exposure_desc" | "pri
 }
 
 function tryStockouts(
-  original: string,
   text: string,
   suppliers: readonly SupplierMeta[],
-  loose: boolean,
 ): ParsedAskIntent | null {
-  if (!isStockoutQuestion(text, loose)) return null;
   const stated = findDayCount(text);
+  if (stated === null) return null;
+  const days = stated ?? 30;
+  if (days < 1 || days > 90) return { intent: "unsupported", reason: "horizon_out_of_range" };
   const payload: Record<string, unknown> = {
     intent: "stockouts",
-    days: stated === undefined ? 30 : clampDays(stated, 1, 90),
+    days,
     channel: findChannel(text),
     groupBy: findGroupBy(text),
     sortBy: stockoutSort(text),
@@ -351,23 +388,24 @@ function tryStockouts(
   };
   const category = findCategory(text);
   if (category) payload.category = category;
-  const supplierCode = findSupplierCode(original, text, suppliers);
+  const supplierCode = findSupplierCode(text, suppliers);
+  if (supplierCode === null) return null;
   if (supplierCode) payload.supplierCode = supplierCode;
   return asIntent(payload);
 }
 
 function parseEither(question: string, suppliers: readonly SupplierMeta[], loose: boolean): ParsedAskIntent | null {
   const text = matchText(question);
-  if (text.length < 3) return loose ? { intent: "unsupported", reason: "Ask a complete question." } : null;
-  if (isInjection(text)) return { intent: "unsupported", reason: PROMPT_BLOCK_REASON };
+  if (text.length < 3) return null;
+  if (isInjection(text)) return { intent: "unsupported", reason: "prompt_injection" };
+  if (isDelayQuestion(text)) return tryDelay(question, text, suppliers);
+  if (isStockoutQuestion(text, loose)) return tryStockouts(text, suppliers);
+  if (isExcessQuestion(text, loose)) return tryExcess(text, suppliers);
   return (
-    tryDelay(question, text, suppliers) ??
     tryChannel(text, loose) ??
     tryComparison(question, text) ??
     tryReorder(question, text, loose) ??
-    trySupplier(question, text, suppliers, loose) ??
-    tryExcess(question, text, suppliers, loose) ??
-    tryStockouts(question, text, suppliers, loose)
+    (isSupplierQuestion(text, loose) ? trySupplier(text, suppliers) : null)
   );
 }
 
@@ -385,7 +423,7 @@ export function parseQuestionLooseFallback(
   return (
     parseEither(question, suppliers, true) ?? {
       intent: "unsupported",
-      reason: "This question is outside the supported inventory questions.",
+      reason: "outside_supported_scope",
     }
   );
 }

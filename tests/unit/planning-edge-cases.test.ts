@@ -266,6 +266,119 @@ describe("read-only simulation", () => {
     expect(facts).toEqual(before);
     expectFiniteTree(expedite);
   });
+
+  it("uses only approved expedite options and preserves the baseline when expedite is unavailable", () => {
+    const standard = sourceFact({ supplierCode: "SUP-03", supplierName: "Standard Mill", isPrimary: true, quotedStandardLeadDays: 40 });
+    const fast = sourceFact({
+      supplierCode: "SUP-11", supplierName: "Expedite Mill", quotedStandardLeadDays: 40,
+      expediteAvailable: true, quotedExpediteLeadDays: 6, expediteFreightCents: 5000,
+    });
+    const facts = productFacts({ sku: "SKU-MOQ-TRADE", salesHistory: steadyHistory(STABLE_DAYS, 10), sources: [standard, fast] });
+    expect(simulateProduct(facts, { mode: "expedite", extraDelayDays: 0 }).selectedOption).toMatchObject({
+      supplierCode: "SUP-11", mode: "expedite", arrivalDay: 6,
+    });
+
+    const explicit = simulateProduct(facts, { supplierCode: "SUP-03", mode: "expedite", extraDelayDays: 0 });
+    expect(explicit.selectedOption).toBeNull();
+    expect(explicit.scenarioWarning).toBe("SUP-03 does not offer expedite shipping.");
+    expect(explicit.simulatedBalance).toEqual(evaluateProduct(facts).dailyBalance);
+
+    const unavailable = simulateProduct({ ...facts, sources: [standard] }, { mode: "expedite", extraDelayDays: 0 });
+    expect(unavailable).toMatchObject({
+      selectedOption: null, scenarioWarning: "No approved supplier offers expedite shipping.",
+    });
+  });
+
+  it.each([
+    { delayScope: undefined, proposed: 17, existing: 19 },
+    { delayScope: "both", proposed: 17, existing: 19 },
+    { delayScope: "existing_pos", proposed: 10, existing: 19 },
+    { delayScope: "proposed_receipt", proposed: 17, existing: 12 },
+  ] as const)("applies $delayScope delay scope to the correct receipts", ({ delayScope, proposed, existing }) => {
+    const source = sourceFact({ supplierCode: "SUP-01", supplierName: "Ten-day Mill", isPrimary: true, quotedStandardLeadDays: 10 });
+    const facts = productFacts({
+      sku: "SKU-DELAY-SCOPE",
+      defaultRetailNetPriceCents: 5000,
+      salesHistory: steadyHistory(STABLE_DAYS, 10),
+      sources: [source],
+      openPoLines: [poLine({
+        poNumber: "PO-BASE", supplierCode: source.supplierCode, originalPromiseDate: addDaysIso(AS_OF, 11),
+        orderedUnits: 20,
+      })],
+    });
+    const response = simulateProduct(facts, { mode: "standard", extraDelayDays: 7, delayScope, overrideOrderQtyUnits: 300 });
+    expect(response.selectedOption).toMatchObject({ arrivalDay: proposed, arrivalDate: addDaysIso(AS_OF, proposed - 1) });
+    expect(response.simulatedBalance.find(({ poNumbersArriving }) => poNumbersArriving.includes("PO-BASE"))?.dayIndex).toBe(existing);
+    expect(response.simulatedBalance.find(({ poNumbersArriving }) => poNumbersArriving.includes("SIMULATED-ORDER"))?.dayIndex).toBe(proposed);
+    const undelayed = simulateProduct(facts, { mode: "standard", extraDelayDays: 0, overrideOrderQtyUnits: 300 });
+    if (proposed > 10) expect(response.simulatedExposure30dCents).toBeGreaterThan(undelayed.simulatedExposure30dCents);
+  });
+
+  it("delays the proposed receipt with default scope even when no existing POs are open", () => {
+    const facts = productFacts({
+      sku: "SKU-DTC-HERO",
+      defaultDtcNetPriceCents: 5000,
+      salesHistory: steadyHistory(STABLE_DAYS, 0, 10),
+      sources: [sourceFact({ supplierCode: "SUP-01", supplierName: "Ten-day Mill", quotedStandardLeadDays: 10, moqUnits: 200 })],
+    });
+    const undelayed = simulateProduct(facts, { mode: "standard", extraDelayDays: 0 });
+    const delayed = simulateProduct(facts, { mode: "standard", extraDelayDays: 7 });
+    expect(undelayed.selectedOption?.arrivalDay).toBe(10);
+    expect(delayed.selectedOption?.arrivalDay).toBe(17);
+    expect(delayed.simulatedExposure30dCents).toBeGreaterThan(undelayed.simulatedExposure30dCents);
+  });
+
+  it("reuses a matching tier and keeps invalid override quotes separate from the policy recommendation", () => {
+    const facts = productFacts({
+      sku: "SKU-OVERRIDE",
+      salesHistory: steadyHistory(STABLE_DAYS, 10),
+      sources: [sourceFact({
+        supplierCode: "SUP-01", supplierName: "Pack Mill", moqUnits: 40, packSizeUnits: 12,
+        quotedStandardLeadDays: 8,
+        priceTiers: [{ minQtyUnits: 1, unitCostCents: 2000 }, { minQtyUnits: 240, unitCostCents: 1950 }],
+      })],
+    });
+    const baseline = evaluateProduct(facts);
+    const tier = baseline.supplierOptions.find(({ variant }) => variant === "price_break");
+    if (!tier) throw new Error("Missing test price break");
+    const matching = simulateProduct(facts, { mode: "standard", extraDelayDays: 0, overrideOrderQtyUnits: tier.orderQtyUnits });
+    expect(matching.selectedOption?.optionId).toBe(tier.optionId);
+    expect(matching.supplierOptions).toHaveLength(baseline.supplierOptions.length);
+
+    const invalid = simulateProduct(facts, { mode: "standard", extraDelayDays: 0, overrideOrderQtyUnits: 13 });
+    expect(invalid.selectedOption).toMatchObject({ orderQtyUnits: 13, isRecommended: false });
+    expect(invalid.scenarioWarning).toContain("minimum order quantity (MOQ) of 40 units or pack size multiple of 12 units");
+    expect(invalid.supplierOptions.filter(({ isRecommended }) => isRecommended)).toEqual(
+      baseline.supplierOptions.filter(({ isRecommended }) => isRecommended),
+    );
+    expect(new Set(invalid.supplierOptions.map(({ optionId }) => optionId)).size).toBe(invalid.supplierOptions.length);
+  });
+
+  it("shows unmitigated confirm-first delay unless a conditional replacement is enabled or a supplier is selected", () => {
+    const source = sourceFact({ supplierCode: "SUP-01", supplierName: "Cover Mill", isPrimary: true, quotedStandardLeadDays: 5 });
+    const facts = productFacts({
+      sku: "SKU-CONFIRM-FIRST",
+      onHandUnits: 100,
+      defaultRetailNetPriceCents: 5000,
+      salesHistory: steadyHistory(STABLE_DAYS, 10),
+      sources: [source],
+      openPoLines: [
+        poLine({ poNumber: "PO-FIRM", supplierCode: source.supplierCode, originalPromiseDate: addDaysIso(AS_OF, 7), orderedUnits: 50 }),
+        poLine({ poNumber: "PO-LATE", supplierCode: source.supplierCode, originalPromiseDate: addDaysIso(AS_OF, -7), orderedUnits: 500 }),
+      ],
+    });
+    expect(evaluateProduct(facts).summary.recommendedAction).toBe("confirm_or_expedite_po");
+    const input = { mode: "standard", extraDelayDays: 7, delayScope: "existing_pos" } as const;
+    const delayed = simulateProduct(facts, input);
+    expect(delayed).toMatchObject({ selectedOption: null, baselineFirstDeficitDay: 16, simulatedFirstDeficitDay: 11 });
+    expect(delayed.simulatedBalance.some(({ poNumbersArriving }) => poNumbersArriving.includes("SIMULATED-ORDER"))).toBe(false);
+
+    for (const replacement of [{ includeConditionalReplacement: true }, { supplierCode: source.supplierCode }]) {
+      const mitigated = simulateProduct(facts, { ...input, ...replacement });
+      expect(mitigated.selectedOption?.orderQtyUnits).toBeGreaterThan(0);
+      expect(mitigated.simulatedExposure30dCents).toBeLessThan(delayed.simulatedExposure30dCents);
+    }
+  });
 });
 
 describe("randomized 50-SKU stress", () => {

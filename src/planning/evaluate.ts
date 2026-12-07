@@ -17,7 +17,7 @@ import type {
 } from "@/contracts/inventory";
 import { addDaysIso, isIsoDate } from "./dates";
 import { buildForecast, demandThrough, type ForecastModel } from "./forecast";
-import { assertNoInvalidNumbers, ceilUnits, clampHorizon, floorUnits, nonNeg, nonNegInt, roundTo } from "./math";
+import { assertNoInvalidNumbers, ceilUnits, clampHorizon, floorUnits, formatUsdCents, nonNeg, nonNegInt, roundTo } from "./math";
 import { buildSupplierOptions, chooseWinner } from "./options";
 import {
   classifySupply,
@@ -210,21 +210,32 @@ function narrative(args: {
   ];
   const position = `Available stock is ${args.availableUnits} units and inventory position is ${args.inventoryPositionUnits} against reorder point ${args.reorderPointUnits} (safety stock ${args.safetyStockUnits}).`;
   if (args.action === "reorder" && args.winner) {
+    const { winner, firstDeficitDay } = args;
+    const cost = `${formatUsdCents(winner.totalDecisionCostCents)} decision cost and ${formatUsdCents(winner.orderCashCents)} cash outlay.`;
+    const rationale = [
+      position,
+      args.firstDeficitDate
+        ? `Projected balance goes negative on day ${firstDeficitDay} (${args.firstDeficitDate}).`
+        : "A reorder-point trigger is active before the balance turns negative inside 30 days.",
+      winner.tieBreakNote
+        ? `Selected via the <${args.policy.otdTieBreakCostToleranceRatio * 100}% on-time delivery tie-break with ${cost}`
+        : `Minimizes decision cost with ${cost}`,
+    ];
+    if (firstDeficitDay !== null && winner.arrivalDay > firstDeficitDay) {
+      rationale.push(`Even an immediate order arrives after the first deficit on day ${firstDeficitDay}.`);
+    }
     return {
       headline: `Order ${args.winner.orderQtyUnits} units from ${args.winner.supplierName} (${args.winner.mode}) for ${args.winner.arrivalDate} arrival`,
-      rationale: [
-        position,
-        args.firstDeficitDate
-          ? `Projected balance goes negative on day ${args.firstDeficitDay} (${args.firstDeficitDate}).`
-          : "A reorder-point trigger is active before the balance turns negative inside 30 days.",
-        `${args.winner.supplierName} ${args.winner.mode} minimizes decision cost at ${args.winner.orderCashCents} cents cash outlay.`,
-      ],
+      rationale,
       assumptions,
     };
   }
   if (args.action === "confirm_or_expedite_po") {
+    const po = args.supply.overdueFollowUp;
     return {
-      headline: "Confirm or expedite the overdue purchase order before placing a replacement",
+      headline: po
+        ? `Confirm or expedite ${po.poNumber} with ${po.supplierName || po.supplierCode} before placing a replacement`
+        : "Confirm or expedite the overdue purchase order before placing a replacement",
       rationale: [
         position,
         args.supply.uncertainOverdueUnits > 0
@@ -275,11 +286,7 @@ export function planProduct(
   const reorderPointUnits = ceilUnits(demandThrough(model, hPrimary) + safety);
   const excessHorizon = clampHorizon(Math.max(90, policy.excessMinHorizonDays, hPrimary + 7));
   const demandOverExcessHorizon = demandThrough(model, excessHorizon);
-  // Zero forecast demand has no cover target, so on-hand stock is idle (hold), not excess.
-  const excessUnits =
-    demandOverExcessHorizon > 0
-      ? floorUnits(supply.availableUnits - demandOverExcessHorizon - safety)
-      : 0;
+  const excessUnits = floorUnits(supply.availableUnits - demandOverExcessHorizon - safety);
   const excessValueCents = nonNegInt(excessUnits * standardCostCents);
   const balanceHorizon = clampHorizon(Math.max(policy.excessMinHorizonDays, horizon, policy.stockoutHorizonDays, 90));
   const balance = projectBalance({
@@ -367,25 +374,17 @@ export function planProduct(
     tieBreakNote: winner !== null && option.optionId === winner.optionId ? tieBreakNote : null,
   }));
   const chosen = supplierOptions.find((option) => option.isRecommended) ?? null;
-  const confirmSource =
-    supply.confirmSupplierCode === null
-      ? null
-      : sources.find((source) => source.fact.supplierCode === supply.confirmSupplierCode) ?? null;
-  const referenced =
-    chosen !== null
-      ? sources.find((source) => source.fact.supplierCode === chosen.supplierCode) ?? primary
-      : action === "confirm_or_expedite_po" && confirmSource
-        ? confirmSource
-        : primary;
-  const recommendedSupplierCode = referenced?.fact.supplierCode ?? "UNSET";
-  const recommendedSupplierName = referenced?.fact.supplierName || recommendedSupplierCode;
+  const confirmPo = action === "confirm_or_expedite_po" ? supply.overdueFollowUp : null;
+  const recommendedSupplierCode = chosen?.supplierCode ?? confirmPo?.supplierCode ?? primary?.fact.supplierCode ?? "UNSET";
+  const recommendedSupplierName =
+    (chosen?.supplierName ?? confirmPo?.supplierName ?? primary?.fact.supplierName) || recommendedSupplierCode;
   const recommendedMode: ShippingMode = chosen?.mode ?? "standard";
   const recommendedQtyUnits = action === "reorder" && chosen ? chosen.orderQtyUnits : 0;
   const recommendedOrderCashCents = action === "reorder" && chosen ? chosen.orderCashCents : 0;
   let actionDeadlineDate: string | null = null;
   if (action === "reorder" && chosen && balance.firstDeficitDay !== null) {
-    actionDeadlineDate = addDaysIso(asOf, Math.max(0, balance.firstDeficitDay - 1 - chosen.arrivalDay));
-  } else if (action === "confirm_or_expedite_po" || (action === "stop_buying" && supply.cancellableInboundUnits > 0)) {
+    actionDeadlineDate = addDaysIso(asOf, Math.max(0, balance.firstDeficitDay - chosen.arrivalDay));
+  } else if (action === "confirm_or_expedite_po" || action === "stop_buying") {
     actionDeadlineDate = asOf;
   }
 

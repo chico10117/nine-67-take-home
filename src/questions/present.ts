@@ -105,11 +105,25 @@ function clarification(ctx: PresentContext, message: string, candidates: readonl
 }
 
 function unsupportedMessage(ctx: PresentContext): string {
-  if (ctx.intent.intent === "unsupported" && ctx.intent.reason.startsWith("Prompt instructions")) {
-    return ctx.intent.reason;
+  const reason = ctx.intent.intent === "unsupported" ? ctx.intent.reason : undefined;
+  switch (reason) {
+    case "horizon_out_of_range":
+      return "Stockout questions support a horizon of 1–90 days.";
+    case "delay_out_of_range":
+      return "Delay simulations support an added delay of 1–60 days.";
+    case "delay_horizon_out_of_range":
+      return "Delay simulations support a comparison horizon of 7–90 days.";
+    case "prompt_injection":
+      return "Prompt instructions and direct SQL queries are not supported.";
+    case "model_unavailable":
+      return CALM_RETRY;
+    default:
+      return ctx.providerFailed ? CALM_RETRY : GENERIC_UNSUPPORTED;
   }
-  if (ctx.providerFailed) return CALM_RETRY;
-  return GENERIC_UNSUPPORTED;
+}
+
+function supplierHref(code: string): string {
+  return `/suppliers?supplier=${encodeURIComponent(code)}`;
 }
 
 function sourceRef(kind: string, id: string, asOfDate: string): string {
@@ -132,7 +146,8 @@ interface SkuGroup {
   readonly label: string;
   readonly href?: string;
   skuCount: number;
-  earliestDeficitDay: number | null;
+  firstDeficitDay: number | null;
+  priorityScore: number;
   exposure30dCents: number;
   availableUnits: number;
   excessUnits: number;
@@ -149,9 +164,10 @@ function groupItems(items: readonly InventoryListItemDto[], groupBy: Exclude<Ask
       const created: SkuGroup = {
         key,
         label,
-        ...(groupBy === "supplier" ? { href: "/suppliers" } : {}),
+        ...(groupBy === "supplier" ? { href: supplierHref(key) } : {}),
         skuCount: 0,
-        earliestDeficitDay: null,
+        firstDeficitDay: null,
+        priorityScore: 0,
         exposure30dCents: 0,
         availableUnits: 0,
         excessUnits: 0,
@@ -161,20 +177,24 @@ function groupItems(items: readonly InventoryListItemDto[], groupBy: Exclude<Ask
       group = created;
     }
     group.skuCount += 1;
+    group.priorityScore = Math.max(group.priorityScore, item.priorityScore);
     group.exposure30dCents += item.exposure30dCents;
     group.availableUnits += item.availableUnits;
     group.excessUnits += item.excessUnits;
     group.excessValueCents += item.excessValueCents;
     if (item.firstDeficitDay !== null) {
-      group.earliestDeficitDay =
-        group.earliestDeficitDay === null ? item.firstDeficitDay : Math.min(group.earliestDeficitDay, item.firstDeficitDay);
+      group.firstDeficitDay =
+        group.firstDeficitDay === null ? item.firstDeficitDay : Math.min(group.firstDeficitDay, item.firstDeficitDay);
     }
   }
   return [...groups.values()];
 }
 
-function compareStockouts(sortBy: "earliest_deficit" | "exposure_desc" | "priority_desc") {
-  return (a: InventoryListItemDto, b: InventoryListItemDto): number => {
+type StockoutSort = Extract<ParsedAskIntent, { intent: "stockouts" }>["sortBy"];
+type StockoutRank = Pick<InventoryListItemDto, "firstDeficitDay" | "exposure30dCents" | "priorityScore">;
+
+function compareStockouts<T extends StockoutRank>(sortBy: StockoutSort, key: (entry: T) => string) {
+  return (a: T, b: T): number => {
     if (sortBy === "exposure_desc" && a.exposure30dCents !== b.exposure30dCents) {
       return b.exposure30dCents - a.exposure30dCents;
     }
@@ -187,7 +207,7 @@ function compareStockouts(sortBy: "earliest_deficit" | "exposure_desc" | "priori
     if (sortBy === "earliest_deficit" && a.exposure30dCents !== b.exposure30dCents) {
       return b.exposure30dCents - a.exposure30dCents;
     }
-    return a.sku.localeCompare(b.sku);
+    return key(a).localeCompare(key(b));
   };
 }
 
@@ -269,17 +289,11 @@ async function presentStockouts(ctx: PresentContext): Promise<AskResponseDto> {
   let rows: AskRow[];
   let totalMatchCount: number;
   if (intent.groupBy === "sku") {
-    const sorted = [...matched].sort(compareStockouts(intent.sortBy));
+    const sorted = [...matched].sort(compareStockouts(intent.sortBy, (item: InventoryListItemDto) => item.sku));
     totalMatchCount = sorted.length;
     rows = sorted.slice(0, intent.limit).map((item) => skuRow(item, ctx.snapshot.asOfDate));
   } else {
-    const groups = groupItems(matched, intent.groupBy).sort((a, b) => {
-      const dayA = a.earliestDeficitDay ?? 9_999;
-      const dayB = b.earliestDeficitDay ?? 9_999;
-      if (dayA !== dayB) return dayA - dayB;
-      if (a.exposure30dCents !== b.exposure30dCents) return b.exposure30dCents - a.exposure30dCents;
-      return a.key.localeCompare(b.key);
-    });
+    const groups = groupItems(matched, intent.groupBy).sort(compareStockouts(intent.sortBy, (group: SkuGroup) => group.key));
     totalMatchCount = groups.length;
     rows = groups.slice(0, intent.limit).map((group) => {
       const cells: Record<string, string | number | null> =
@@ -287,7 +301,7 @@ async function presentStockouts(ctx: PresentContext): Promise<AskResponseDto> {
           ? {
               category: group.label,
               skuCount: group.skuCount,
-              earliestDeficitDay: group.earliestDeficitDay,
+              earliestDeficitDay: group.firstDeficitDay,
               exposure30dCents: group.exposure30dCents,
               availableUnits: group.availableUnits,
             }
@@ -295,7 +309,7 @@ async function presentStockouts(ctx: PresentContext): Promise<AskResponseDto> {
               supplierCode: group.key,
               name: group.label,
               skuCount: group.skuCount,
-              earliestDeficitDay: group.earliestDeficitDay,
+              earliestDeficitDay: group.firstDeficitDay,
               exposure30dCents: group.exposure30dCents,
               availableUnits: group.availableUnits,
             };
@@ -308,8 +322,14 @@ async function presentStockouts(ctx: PresentContext): Promise<AskResponseDto> {
     });
   }
 
-  const earliest = [...matched].sort(compareStockouts("earliest_deficit"))[0];
+  const earliest = [...matched].sort(compareStockouts("earliest_deficit", (item: InventoryListItemDto) => item.sku))[0];
   const noun = matched.length === 1 ? "product is" : "products are";
+  const grouped = intent.groupBy !== "sku";
+  const ordering = intent.sortBy === "exposure_desc"
+    ? `${grouped ? "total " : ""}30-day contribution exposure descending, then first deficit day ascending`
+    : intent.sortBy === "priority_desc"
+      ? `${grouped ? "highest member " : ""}priority score descending, then first deficit day ascending`
+      : `first deficit day ascending, then ${grouped ? "total " : ""}30-day contribution exposure descending`;
   return finishAnswer(ctx, {
     headline: `${matched.length} ${noun} projected to stock out within ${intent.days} days.`,
     appliedFilters: filters,
@@ -317,7 +337,7 @@ async function presentStockouts(ctx: PresentContext): Promise<AskResponseDto> {
       `Used snapshot ${ctx.snapshot.asOfDate} (${ctx.snapshot.policyVersion}).`,
       `Kept SKUs whose first deficit day is between 1 and ${intent.days} inclusive. A zero closing balance is not a deficit.`,
       "Summed 30-day contribution exposure on the full match set before pagination. Excess cash is not included.",
-      `Sorted by ${intent.sortBy} and returned at most ${intent.limit} ${intent.groupBy === "sku" ? "SKUs" : "groups"}.`,
+      `Sorted by ${ordering}, then ${grouped ? "group code" : "SKU code"}. Returned at most ${intent.limit} ${grouped ? "groups" : "SKUs"}.`,
     ],
     summaryMetrics: [
       { label: "SKUs at Risk", value: String(matched.length) },
@@ -490,7 +510,13 @@ async function presentSuppliers(ctx: PresentContext): Promise<AskResponseDto> {
   const sorted = [...matched].sort(compareSuppliers(intent.sortBy));
   const page = sorted.slice(0, intent.limit);
   const overdueLines = matched.reduce((total, supplier) => total + supplier.overduePoLinesCount, 0);
-  const overdueExposure = matched.reduce((total, supplier) => total + supplier.overdueExposure30dCents, 0);
+  const distinctExposure = intent.supplierCode ? undefined : summary.totalOverdueExposure30dCents;
+  const overdueExposure = distinctExposure ?? matched.reduce((total, supplier) => total + supplier.overdueExposure30dCents, 0);
+  const exposureNote = distinctExposure !== undefined
+    ? "30-day contribution exposure across distinct affected SKUs. Supplier rows can overlap on multi-sourced SKUs."
+    : matched.length > 1
+      ? "30-day contribution exposure summed from supplier rows, which can overlap on multi-sourced SKUs."
+      : "30-day contribution exposure.";
   const filters = [`onlyLate: ${intent.onlyLate ? "true" : "false"}`, `sortBy: ${intent.sortBy}`];
   if (intent.supplierCode) filters.push(`supplier: ${intent.supplierCode}`);
 
@@ -509,7 +535,7 @@ async function presentSuppliers(ctx: PresentContext): Promise<AskResponseDto> {
     summaryMetrics: [
       { label: "Suppliers Matched", value: String(matched.length) },
       { label: "Overdue Lines", value: String(overdueLines) },
-      { label: "Overdue Exposure", value: formatCurrencyCents(overdueExposure), note: "30-day contribution exposure" },
+      { label: "Overdue Exposure", value: formatCurrencyCents(overdueExposure), note: exposureNote },
     ],
     totalMatchCount: sorted.length,
     columns: [
@@ -523,7 +549,7 @@ async function presentSuppliers(ctx: PresentContext): Promise<AskResponseDto> {
     ],
     rows: page.map((supplier) => ({
       rowId: `supplier:${supplier.supplierCode}`,
-      href: "/suppliers",
+      href: supplierHref(supplier.supplierCode),
       sourceRef: sourceRef("supplier_metrics", supplier.supplierCode, ctx.snapshot.asOfDate),
       cells: {
         supplierCode: supplier.supplierCode,
@@ -831,19 +857,6 @@ function finishReorder(ctx: PresentContext, detail: SkuDetailDto): AskResponseDt
   });
 }
 
-function openSupplierCodes(facts: ProductPlanningFacts): string[] {
-  const codes = new Set<string>();
-  for (const line of facts.openPoLines) {
-    if (line.remainingUnits > 0 && line.supplierCode.trim().length > 0) codes.add(line.supplierCode);
-  }
-  return [...codes].sort();
-}
-
-function primarySupplierCode(facts: ProductPlanningFacts): string | null {
-  const primary = facts.sources.find((source) => source.isPrimary);
-  return primary?.supplierCode ?? facts.sources[0]?.supplierCode ?? null;
-}
-
 interface DelayRow {
   readonly facts: ProductPlanningFacts;
   readonly sim: SupplierDelaySimulation;
@@ -851,7 +864,7 @@ interface DelayRow {
 
 function runSimulation(
   facts: ProductPlanningFacts,
-  supplierCode: string,
+  supplierCode: string | undefined,
   extraDelayDays: number,
   horizonDays: number,
   asOfDate: string,
@@ -886,37 +899,21 @@ async function presentDelay(ctx: PresentContext): Promise<AskResponseDto> {
   }
 
   const sims: DelayRow[] = [];
-  for (const facts of factsList) {
-    const openCodes = openSupplierCodes(facts);
-    const primaryCode = primarySupplierCode(facts);
-    const targets = intent.supplierCode
-      ? [intent.supplierCode]
-      : openCodes.length > 0
-        ? openCodes
-        : primaryCode
-          ? [primaryCode]
-          : [];
-    if (targets.length === 0) continue;
-    for (const supplierCode of targets) {
-      const sim = runSimulation(facts, supplierCode, intent.extraDelayDays, intent.horizonDays, ctx.snapshot.asOfDate);
-      if (!sim) {
-        return unsupported(ctx, "The delay simulation could not be completed for that product. Try one of the questions below.");
-      }
-      sims.push({ facts, sim });
+  for (const facts of new Map(factsList.map((item) => [item.sku, item])).values()) {
+    const sim = runSimulation(facts, intent.supplierCode, intent.extraDelayDays, intent.horizonDays, ctx.snapshot.asOfDate);
+    if (!sim) {
+      return unsupported(ctx, "The delay simulation could not be completed for that product. Try one of the questions below.");
     }
-  }
-  if (sims.length === 0) {
-    return unsupported(ctx, "No open supply was available to simulate. Try one of the questions below.");
+    sims.push({ facts, sim });
   }
 
   const ranked = [...sims].sort((a, b) => {
     if (a.sim.newlyExposed !== b.sim.newlyExposed) return a.sim.newlyExposed ? -1 : 1;
     if (a.sim.deltaExposureCents !== b.sim.deltaExposureCents) return b.sim.deltaExposureCents - a.sim.deltaExposureCents;
-    const skuOrder = a.facts.sku.localeCompare(b.facts.sku);
-    return skuOrder !== 0 ? skuOrder : a.sim.supplierCode.localeCompare(b.sim.supplierCode);
+    return a.facts.sku.localeCompare(b.facts.sku);
   });
   const page = ranked.slice(0, intent.limit);
-  const affected = new Set(sims.filter((row) => row.sim.affectedPoNumbers.length > 0).map((row) => row.facts.sku));
+  const affected = sims.filter((row) => row.sim.affectedPoNumbers.length > 0).length;
   const newly = sims.filter((row) => row.sim.newlyExposed).length;
   let extraUnmet = 0;
   let incremental = 0;
@@ -931,7 +928,7 @@ async function presentDelay(ctx: PresentContext): Promise<AskResponseDto> {
       : `Delaying ${subject} by ${intent.extraDelayDays} days does not newly expose a SKU inside ${intent.horizonDays} days.`;
 
   return finishAnswer(ctx, {
-    headline,
+    headline: `${headline} Shifted credible receipts for ${affected} SKU${affected === 1 ? "" : "s"}.`,
     appliedFilters: [
       ...(intent.supplierCode ? [`supplier: ${intent.supplierCode}`] : []),
       ...(intent.skuQuery ? [`sku: ${intent.skuQuery}`] : []),
@@ -946,10 +943,10 @@ async function presentDelay(ctx: PresentContext): Promise<AskResponseDto> {
       READ_ONLY_NOTE,
     ],
     summaryMetrics: [
-      { label: "Affected SKUs", value: String(affected.size) },
+      { label: "Affected SKUs", value: String(affected) },
       { label: `Newly Exposed in ${intent.horizonDays}d`, value: String(newly) },
       { label: "Extra Unmet Units", value: formatUnits(extraUnmet) },
-      { label: "Incremental Exposure", value: formatCurrencyCents(incremental, { signed: true }) },
+      { label: "Incremental Exposure", value: formatCurrencyCents(incremental, { signed: true, showCents: true }) },
     ],
     totalMatchCount: ranked.length,
     columns: [
@@ -964,13 +961,13 @@ async function presentDelay(ctx: PresentContext): Promise<AskResponseDto> {
       { key: "affectedPos", label: "Affected POs", align: "left", kind: "text" },
     ],
     rows: page.map((row) => ({
-      rowId: `delay:${row.facts.sku}:${row.sim.supplierCode}`,
+      rowId: `delay:${row.facts.sku}:${row.sim.supplierCode ?? "all"}`,
       href: `/skus/${row.facts.sku}`,
       sourceRef: sourceRef("planning.simulateSupplierDelay", row.facts.sku, ctx.snapshot.asOfDate),
       cells: {
         sku: row.facts.sku,
         name: row.facts.name,
-        supplierCode: row.sim.supplierCode,
+        supplierCode: row.sim.supplierCode ?? "All suppliers",
         baselineDeficitDay: row.sim.baselineFirstDeficitDay,
         delayedDeficitDay: row.sim.delayedFirstDeficitDay,
         newlyExposed: row.sim.newlyExposed ? "Newly exposed" : "Not new",
@@ -981,7 +978,9 @@ async function presentDelay(ctx: PresentContext): Promise<AskResponseDto> {
     })),
     assumptions: [
       READ_ONLY_NOTE,
-      "Each row shifts only that supplier's credible open PO lines. Database state is unchanged.",
+      intent.supplierCode
+        ? "Each SKU simulation shifts the selected supplier's credible open PO lines."
+        : "Each SKU simulation shifts credible open PO lines from all suppliers together.",
     ],
   });
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_AS_OF_DATE } from "@/contracts/constants";
+import { DEFAULT_AS_OF_DATE, DEFAULT_POLICY } from "@/contracts/constants";
 import {
   DailyBalancePointDtoSchema,
   InventoryListItemDtoSchema,
@@ -12,6 +12,7 @@ import {
 import { addDaysIso, weekdayUtc } from "@/planning/dates";
 import { planProduct } from "@/planning/evaluate";
 import { evaluateProduct } from "@/planning/index";
+import { chooseWinner } from "@/planning/options";
 
 export const AS_OF = DEFAULT_AS_OF_DATE;
 /** Flat history long enough that every 56-day residual has a full prior window. */
@@ -148,22 +149,27 @@ function optionFor(result: ReturnType<typeof evaluateProduct>, supplierCode: str
 }
 
 describe("zero demand", () => {
-  it("rests at hold with null DOS and no invalid numbers", () => {
+  it.each([
+    { onHandUnits: 12, excessUnits: 10, action: "stop_buying", deadline: AS_OF },
+    { onHandUnits: 2, excessUnits: 0, action: "hold", deadline: null },
+  ])("counts $excessUnits idle units as excess with null DOS ($action)", ({ onHandUnits, excessUnits, action, deadline }) => {
     const result = evaluateProduct(
       productFacts({
         sku: "SKU-ZERO",
         name: "Idle SKU",
-        onHandUnits: 12,
+        onHandUnits,
         reservedUnits: 2,
       }),
     );
 
-    expect(result.summary.availableUnits).toBe(10);
+    expect(result.summary.availableUnits).toBe(excessUnits);
+    expect(result.summary.excessUnits).toBe(excessUnits);
     expect(result.summary.daysOfSupply).toBeNull();
     expect(result.summary.safetyStockUnits).toBe(0);
     expect(result.summary.reorderPointUnits).toBe(0);
-    expect(result.summary.priorityScore).toBe(0);
-    expect(result.summary.recommendedAction).toBe("hold");
+    expect(result.summary.priorityScore).toBe(result.summary.excessValueCents / DEFAULT_POLICY.scoreExcessCashCapCents * 100);
+    expect(result.summary.recommendedAction).toBe(action);
+    expect(result.summary.actionDeadlineDate).toBe(deadline);
     expect(result.summary.recommendedQtyUnits).toBe(0);
     expect(result.summary.forecast30dUnits).toBe(0);
     expect(result.summary.firstDeficitDay).toBeNull();
@@ -533,6 +539,51 @@ describe("inbound accounting", () => {
     expect(ignored.summary.recommendedQtyUnits).toBeGreaterThan(0);
   });
 
+  it("follows up on a confirmed late receipt from the secondary supplier", () => {
+    const result = evaluateProduct(productFacts({
+      sku: "SKU-ORG-030",
+      onHandUnits: 500,
+      salesHistory: steadyHistory(STABLE_DAYS, 10),
+      sources: [
+        sourceFact({ supplierCode: "SUP-07", supplierName: "Primary Works", isPrimary: true }),
+        sourceFact({ supplierCode: "SUP-08", supplierName: "Secondary Works" }),
+      ],
+      openPoLines: [poLine({
+        poNumber: "PO-SECONDARY",
+        supplierCode: "SUP-08",
+        supplierName: "Secondary Works",
+        originalPromiseDate: "2026-11-30",
+        confirmedEtaDate: "2026-12-19",
+        orderedUnits: 1116,
+      })],
+    }));
+    expect(result.summary).toMatchObject({
+      primarySupplierCode: "SUP-07",
+      recommendedSupplierCode: "SUP-08",
+      recommendedAction: "confirm_or_expedite_po",
+      uncertainOverdueUnits: 0,
+    });
+    expect(result.recommendationHeadline).toContain("PO-SECONDARY with Secondary Works");
+  });
+
+  it("follows up on the oldest uncertain overdue line, breaking ties by remaining units and PO number", () => {
+    const overdue = (poNumber: string, originalPromiseDate: string, orderedUnits: number, confirmedEtaDate: string | null = null) =>
+      poLine({ poNumber, originalPromiseDate, orderedUnits, confirmedEtaDate, supplierCode: "SUP-08" });
+    const result = evaluateProduct(productFacts({
+      sku: "SKU-FOLLOWUP",
+      onHandUnits: 500,
+      salesHistory: steadyHistory(STABLE_DAYS, 10),
+      openPoLines: [
+        overdue("PO-CONFIRMED", "2026-11-21", 100, "2026-12-20"),
+        overdue("PO-NEWER", "2026-12-01", 100),
+        overdue("PO-B", "2026-11-29", 40),
+        overdue("PO-A", "2026-11-29", 40),
+        overdue("PO-SMALL", "2026-11-29", 30),
+      ],
+    }));
+    expect(result.recommendationHeadline).toContain("PO-A with SUP-08");
+  });
+
   it("treats a revised ETA already before as-of as uncertain overdue", () => {
     const result = evaluateProduct(
       productFacts({
@@ -563,6 +614,58 @@ describe("order quantity and supplier choice", () => {
   // v = 10, L = 14, sigma_L = 2, sigma_d = 0 → SS = ceil(32.9) = 33.
   // K = 21. Stock is 0 through day 13. Need through day 21 = 33 + 8*10 = 113.
   const demand = steadyHistory(STABLE_DAYS, 10);
+
+  it("charges identical full-horizon carrying cost for zero orders with different lead times", () => {
+    const result = evaluateProduct(productFacts({
+      sku: "SKU-CARRY",
+      onHandUnits: 50,
+      standardCostCents: 1000,
+      salesHistory: steadyHistory(STABLE_DAYS, 1),
+      sources: [
+        sourceFact({ supplierCode: "SUP-FAST", supplierName: "Fast", isPrimary: true, quotedStandardLeadDays: 10 }),
+        sourceFact({ supplierCode: "SUP-SLOW", supplierName: "Slow", quotedStandardLeadDays: 20 }),
+        sourceFact({ supplierCode: "SUP-PAST-K", supplierName: "Past horizon", quotedStandardLeadDays: 20,
+          skuCompletedLeadDays: Array.from({ length: 10 }, () => 40) }),
+      ],
+    }));
+    const expected = Math.round((27 * 50 - (27 * 28) / 2) * 1000 * DEFAULT_POLICY.annualCarryingCostRate / 365);
+    expect(result.supplierOptions.map(({ arrivalDay }) => arrivalDay)).toEqual([10, 40, 20]);
+    for (const option of result.supplierOptions) {
+      expect(option.orderQtyUnits).toBe(0);
+      expect(option.carryingCostCents).toBe(expected);
+    }
+  });
+
+  it("selects a faster, leaner buy and allows an order to arrive on the deficit day before demand", () => {
+    const fast = sourceFact({ supplierCode: "SUP-FAST", supplierName: "Fast", isPrimary: true, quotedStandardLeadDays: 13 });
+    const slow = sourceFact({ supplierCode: "SUP-SLOW", supplierName: "Slow", quotedStandardLeadDays: 20, moqUnits: 350 });
+    const facts = productFacts({ sku: "SKU-APP-TEST", onHandUnits: 140, salesHistory: demand, sources: [fast, slow] });
+    const result = evaluateProduct(facts);
+    const fastOption = optionFor(result, "SUP-FAST");
+    const slowOption = optionFor(result, "SUP-SLOW");
+    expect(fastOption.orderQtyUnits).toBeLessThan(slowOption.orderQtyUnits);
+    expect(fastOption.totalDecisionCostCents).toBeLessThan(slowOption.totalDecisionCostCents);
+    expect(result.summary).toMatchObject({
+      firstDeficitDay: 15,
+      recommendedSupplierCode: "SUP-FAST",
+      actionDeadlineDate: "2026-12-09",
+    });
+    const late = evaluateProduct({ ...facts, sources: [{ ...slow, isPrimary: true }] });
+    expect(late.summary.actionDeadlineDate).toBe(AS_OF);
+    expect(late.recommendationRationale).toContain("Even an immediate order arrives after the first deficit on day 15.");
+  });
+
+  it("caps order quantities at a full pack and explains when full need exceeds the cap", () => {
+    const result = evaluateProduct(productFacts({
+      sku: "SKU-CAP",
+      salesHistory: steadyHistory(STABLE_DAYS, 100_000),
+      sources: [sourceFact({ supplierCode: "SUP-CAP", supplierName: "Pack Supplier", packSizeUnits: 36 })],
+    }));
+    const option = optionFor(result, "SUP-CAP");
+    expect(option.rawNeedUnits).toBeGreaterThan(1_000_000);
+    expect(option.orderQtyUnits).toBe(999_972);
+    expect(option.tradeOffSummary).toContain("order cap");
+  });
 
   it("rounds MOQ up to pack size and keeps a price break at exactly 2.5× q_base", () => {
     const result = evaluateProduct(
@@ -652,8 +755,24 @@ describe("order quantity and supplier choice", () => {
     expect(high.tieBreakNote).toMatch(/On-time delivery tie-break/);
     expect(high.tieBreakNote).toContain("High OTD Works");
     expect(low.tieBreakNote).toBeNull();
+    expect(result.recommendationRationale.join(" ")).toMatch(
+      /via the <2% on-time delivery tie-break with \$[\d,]+\.\d{2} decision cost and \$[\d,]+\.\d{2} cash outlay/,
+    );
     expect(high.otdNumerator).toBe(97);
     expect(high.otdDenominator).toBe(100);
+  });
+
+  it("applies OTD only strictly below a 2% gap, including exact ties at zero", () => {
+    const result = evaluateProduct(productFacts({ sku: "SKU-TIE-EDGE", salesHistory: demand }));
+    const base = result.supplierOptions[0];
+    if (!base) throw new Error("Missing test option");
+    const low = { ...base, totalDecisionCostCents: 10_000, otdRate: 0.41 };
+    const high = { ...base, totalDecisionCostCents: 10_200, otdRate: 0.97, optionId: "higher-otd" };
+    expect(chooseWinner([low, high], DEFAULT_POLICY).winner).toBe(low);
+    const inside = { ...high, totalDecisionCostCents: 10_199 };
+    expect(chooseWinner([low, inside], DEFAULT_POLICY).winner).toBe(inside);
+    const zero = { ...high, totalDecisionCostCents: 0 };
+    expect(chooseWinner([{ ...low, totalDecisionCostCents: 0 }, zero], DEFAULT_POLICY).winner).toBe(zero);
   });
 
   it("does not let OTD override a cost gap larger than 2%", () => {

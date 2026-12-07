@@ -8,6 +8,7 @@ import {
   ceilUnits,
   clampHorizon,
   finiteOr,
+  floorUnits,
   isDeficitClosing,
   nonNeg,
   nonNegInt,
@@ -42,9 +43,7 @@ export interface SupplyPicture {
   /** Credible remaining units indexed by forecast day (1 = asOf). */
   receipts: Float64Array;
   poNumbers: string[][];
-  /** Supplier holding the largest uncertain-overdue balance, if any. */
-  confirmSupplierCode: string | null;
-  confirmSupplierName: string | null;
+  overdueFollowUp: OpenPoLineDto | null;
 }
 
 export interface BalanceProjection {
@@ -196,9 +195,7 @@ export function classifySupply(facts: ProductPlanningFacts, asOfDate: string, st
   let hasOverdue = false;
   let oldest = 0;
   let lateUnits = 0;
-  let confirmUnits = 0;
-  let confirmSupplierCode: string | null = null;
-  let confirmSupplierName: string | null = null;
+  let followUp: { line: OpenPoLineDto; daysLate: number; remaining: number; uncertain: boolean } | null = null;
 
   const lines = Array.isArray(facts.openPoLines) ? facts.openPoLines : [];
   for (const line of lines) {
@@ -207,7 +204,18 @@ export function classifySupply(facts: ProductPlanningFacts, asOfDate: string, st
     const originalOk = isIsoDate(line.originalPromiseDate);
     const isLate = originalOk && line.originalPromiseDate < asOfDate;
     const daysLate = isLate ? Math.max(0, diffDaysIso(line.originalPromiseDate, asOfDate)) : 0;
+    const eta = credibleEta(line, asOfDate);
     if (isLate) {
+      const candidate = { line, daysLate, remaining, uncertain: eta === null };
+      if (
+        !followUp ||
+        (Number(followUp.uncertain) - Number(candidate.uncertain) ||
+          followUp.daysLate - candidate.daysLate ||
+          followUp.remaining - candidate.remaining ||
+          candidate.line.poNumber.localeCompare(followUp.line.poNumber)) < 0
+      ) {
+        followUp = candidate;
+      }
       hasOverdue = true;
       lateUnits += remaining;
       if (daysLate > oldest) oldest = daysLate;
@@ -218,14 +226,8 @@ export function classifySupply(facts: ProductPlanningFacts, asOfDate: string, st
       const added = remaining * unitCost;
       cancellableValue = Number.isFinite(cancellableValue + added) ? cancellableValue + added : Number.MAX_SAFE_INTEGER;
     }
-    const eta = credibleEta(line, asOfDate);
     if (eta === null) {
       uncertain += remaining;
-      if (remaining > confirmUnits && line.supplierCode) {
-        confirmUnits = remaining;
-        confirmSupplierCode = line.supplierCode;
-        confirmSupplierName = line.supplierName || line.supplierCode;
-      }
       continue;
     }
     firm += remaining;
@@ -249,8 +251,7 @@ export function classifySupply(facts: ProductPlanningFacts, asOfDate: string, st
     lateUnits: nonNegInt(lateUnits),
     receipts,
     poNumbers,
-    confirmSupplierCode,
-    confirmSupplierName,
+    overdueFollowUp: followUp?.line ?? null,
   };
 }
 
@@ -285,7 +286,7 @@ export function simulatePhysical(args: {
       unmetRetail += Math.max(0, retailDemand - takeRetail);
       unmetDtc += Math.max(0, dtcDemand - takeDtc);
       stock = Math.max(0, available - takeRetail - takeDtc);
-      inventoryDays += stock;
+      inventoryDays += floorUnits(stock);
     }
   }
   const exposure = unmetRetail * retailMargin + unmetDtc * dtcMargin;

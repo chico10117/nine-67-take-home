@@ -61,9 +61,14 @@ export function roundUpToPack(qty: number, pack: number): number {
   const packUnits = Math.max(1, nonNegInt(pack, 1));
   if (!Number.isFinite(qty) || qty <= 1e-9) return 0;
   const multiples = Math.ceil(qty / packUnits - 1e-12);
-  const units = packUnits * Math.max(0, multiples);
-  if (!Number.isFinite(units) || units <= 0) return 0;
-  return Math.min(MAX_ORDER_QTY, units);
+  const maxPacks = Math.floor(MAX_ORDER_QTY / packUnits);
+  return Math.min(maxPacks, Math.max(0, multiples)) * packUnits;
+}
+
+export function formatUsdCents(cents: number): string {
+  const absolute = Math.abs(cents);
+  const dollars = Math.floor(absolute / 100).toLocaleString("en-US");
+  return `${cents < 0 ? "-" : ""}$${dollars}.${String(absolute % 100).padStart(2, "0")}`;
 }
 
 export function sampleMeanStd(values: readonly number[]): { mean: number; std: number } {
