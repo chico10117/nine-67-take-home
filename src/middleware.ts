@@ -13,6 +13,41 @@ function isStaticAsset(pathname: string): boolean {
   );
 }
 
+function resolveRedirectOrigin(request: NextRequest): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) {
+    try {
+      const parsed = new URL(configured);
+      const isLoopback =
+        parsed.hostname === "localhost" ||
+        parsed.hostname === "127.0.0.1" ||
+        parsed.hostname === "[::1]";
+      if (process.env.NODE_ENV === "production" && !isLoopback && (parsed.protocol === "https:" || parsed.protocol === "http:")) {
+        return parsed.origin;
+      }
+    } catch {
+      // Fall through to validated request host.
+    }
+  }
+
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",")[0]?.trim();
+  const proto =
+    forwardedProto === "https" || forwardedProto === "http"
+      ? forwardedProto
+      : request.nextUrl.protocol.replace(/:$/, "");
+  const host =
+    request.headers.get("x-forwarded-host")?.split(",")[0]?.trim() ||
+    request.headers.get("host")?.trim();
+  if (host && !/[\s/\\@]/.test(host)) {
+    try {
+      return new URL(`${proto}://${host}`).origin;
+    } catch {
+      // Fall back to Next's request origin.
+    }
+  }
+  return request.nextUrl.origin;
+}
+
 export async function middleware(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
 
@@ -46,18 +81,15 @@ export async function middleware(request: NextRequest) {
   }
 
   const safeNext = sanitizeNextPath(`${pathname}${search}`);
-  const location =
+  const relativeTarget =
     safeNext !== "/" ? `/login?next=${encodeURIComponent(safeNext)}` : "/login";
+  const loginUrl = new URL(relativeTarget, resolveRedirectOrigin(request));
 
-  return new NextResponse(null, {
-    status: 307,
-    headers: {
-      Location: location,
-      "Cache-Control": "private, no-store, max-age=0",
-      Pragma: "no-cache",
-      Vary: "Cookie",
-    },
-  });
+  const response = NextResponse.redirect(loginUrl);
+  response.headers.set("Cache-Control", "private, no-store, max-age=0");
+  response.headers.set("Pragma", "no-cache");
+  response.headers.set("Vary", "Cookie");
+  return response;
 }
 
 export const config = {

@@ -446,15 +446,16 @@ test("8 · SKU permalinks render and unknown SKUs 404", async ({ page, baseURL }
   await expect(rationale).not.toContainText("cents");
   await expect(rationale).toContainText("$32,553.28");
 
-  // +7d delay (applies to existing POs + new order by default) updates simulated arrival and exposure.
+  // +7d delay (applies to existing POs + new order by default) pushes SUP-02 arrival Day 10 -> Day 17
+  // and raises simulated 30d exposure from ~$846 (+0d order) to $10,040 (vs $27,981 no-order baseline).
   await expect(page.getByLabel("Delay applies to")).toHaveValue("both");
   const sim = page.waitForResponse((r) => r.url().includes("/api/inventory/SKU-DTC-HERO/simulate") && r.request().method() === "POST" && r.status() === 200);
   await page.getByRole("button", { name: "+7d" }).click();
   await sim;
   const delta = page.getByTestId("simulation-delta");
-  await expect(delta).toContainText(/Simulated (Day \d+|none)/);
-  await expect(delta).toContainText(/30d exposure \$[\d,]+ → \$[\d,]+ \(\+\$[\d,]+\)/);
-  await expect(page.getByTestId("simulation-selected-option")).toHaveText(/(SUP-\d+ · (standard|expedite) · Day \d+|No replacement order included)/);
+  await expect(delta).toContainText("Simulated Day 9");
+  await expect(delta).toContainText(/30d exposure \$27,981 → \$10,040/);
+  await expect(page.getByTestId("simulation-selected-option")).toHaveText("SUP-02 · standard · Day 17");
 
   const missing = await page.goto("/skus/SKU-DOES-NOT-EXIST");
   expect(missing?.status()).toBe(404);
