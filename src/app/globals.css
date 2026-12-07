@@ -1,0 +1,25 @@
+@import "tailwindcss";
+
+:root {
+  --surface-canvas: #f8f7f4;
+  --surface-card: #ffffff;
+  --surface-subtle: #f1efe9;
+  --ink-primary: #17191c;
+  --ink-secondary: #4b525c;
+  --ink-muted: #6c737f;
+  --border-hairline: #e2dfd7;
+  --accent-brand: #17365d;
+  --status-critical: #9f2d20;
+  --status-warning: #92560a;
+  --status-healthy: #1d5e3a;
+}
+
+body {
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}

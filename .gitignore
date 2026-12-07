@@ -1,0 +1,27 @@
+# Dependencies & build output
+node_modules/
+.next/
+out/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Local secrets (never commit)
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+
+# Private planning artifacts (keep out of Git / public repos)
+prompts/
+
+# Test & debug artifacts
+playwright-report/
+test-results/
+tmp/
+*.log
+
+# OS & editor
+.DS_Store
+.vercel/
