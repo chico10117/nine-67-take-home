@@ -303,7 +303,7 @@ async function callRound(body: Record<string, unknown>, options: RoundOptions): 
 export function headlineFrom(narrative: string): string {
   const firstLine = narrative
     .split(/\r?\n/)
-    .map((line) => line.replace(/^\s*(?:#+|[-*•]|\d+[.)])\s*/, "").replace(/\*\*|__|`/g, "").trim())
+    .map((line) => line.replace(/^\s*(?:#+\s+|[-*•]\s+|\d+[.)]\s+)/, "").replace(/\*\*|__|`/g, "").trim())
     .find((line) => line.length > 0) ?? "";
   const sentence = /^(.{20,}?[.!?])(\s|$)/.exec(firstLine)?.[1] ?? firstLine;
   const clipped = sentence.length > 200 ? `${sentence.slice(0, 199).trimEnd()}…` : sentence;

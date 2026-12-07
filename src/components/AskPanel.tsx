@@ -27,6 +27,7 @@ import {
   type AskRow,
   type AskToolTrace,
 } from "@/contracts";
+import { clearAskThread, loadAskThread, saveAskThread } from "@/lib/ask-storage";
 import { askData, askDataStream, describeError, isApiError } from "@/lib/data-source";
 import { ACTION_LABELS, formatCurrencyCents, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
 import { AskMarkdown } from "./AskMarkdown";
@@ -95,24 +96,60 @@ function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
 }
 
-export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
+export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sku: string) => void }) {
   const [question, setQuestion] = useState("");
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [hydrated, setHydrated] = useState(false);
   const [expandedStepsByTurn, setExpandedStepsByTurn] = useState<Record<number, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
-  const threadEndRef = useRef<HTMLDivElement>(null);
+  const threadScrollRef = useRef<HTMLDivElement>(null);
+  const lastTurnRef = useRef<HTMLElement>(null);
   // Monotonic token: only the active request may mutate its turn; reset/cancel invalidates in-flight runs.
   const requestSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
-  const isBusy = turns.some((turn) => turn.status === "streaming");
-  const hasThread = turns.length > 0;
-  const completedCount = turns.filter((turn) => turn.status === "done").length;
+  // Restore tab-scoped thread after navigating across /suppliers or /skus/[sku] (zero server persistence).
+  useEffect(() => {
+    const saved = loadAskThread(userId);
+    if (saved.length > 0) {
+      requestSeqRef.current = Math.max(requestSeqRef.current, ...saved.map((t) => t.id));
+      setTurns(saved.map((t) => ({ id: t.id, status: "done", question: t.question, response: t.response })));
+    }
+    setHydrated(true);
+  }, [userId]);
 
   useEffect(() => {
-    if (turns.length === 0) return;
-    threadEndRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
-  }, [turns.length]);
+    if (!hydrated) return;
+    const completed = turns
+      .filter((t): t is Extract<Turn, { status: "done" }> => t.status === "done")
+      .map((t) => ({ id: t.id, question: t.question, response: t.response }));
+    saveAskThread(userId, completed);
+  }, [hydrated, userId, turns]);
+
+  const isBusy = turns.some((turn) => turn.status === "streaming");
+  const hasThread = turns.length > 0;
+  const lastTurn = turns.at(-1);
+  const lastTurnStreamTick =
+    lastTurn?.status === "streaming"
+      ? `${lastTurn.id}:${lastTurn.traces.length}:${Math.floor(lastTurn.partialText.length / 80)}`
+      : "";
+
+  // While streaming, keep the live tokens in view at the bottom.
+  useEffect(() => {
+    if (!hasThread || lastTurn?.status !== "streaming") return;
+    const el = threadScrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [hasThread, lastTurn?.status, lastTurnStreamTick]);
+
+  // Once a turn finishes, anchor the scroll to the TOP of that turn so the headline & metrics aren't scrolled past.
+  useEffect(() => {
+    if (!hasThread || lastTurn?.status === "streaming") return;
+    const container = threadScrollRef.current;
+    const item = lastTurnRef.current;
+    if (container && item) {
+      container.scrollTop = Math.max(0, item.offsetTop - container.offsetTop);
+    }
+  }, [hasThread, lastTurn?.id, lastTurn?.status]);
 
   useEffect(() => {
     return () => {
@@ -153,18 +190,11 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
         id: seq,
         status: "streaming",
         question: bounded,
-        statusLabel: usePillFastPath ? "Querying planning snapshot…" : "Thinking…",
+        statusLabel: usePillFastPath ? "Querying snapshot…" : "Thinking…",
         traces: [],
         partialText: "",
       },
     ]);
-    // Keep only the newest turn's reasoning expanded by default so multi-turn threads stay crisp.
-    setExpandedStepsByTurn((prev) => {
-      const next: Record<number, boolean> = {};
-      for (const key of Object.keys(prev)) next[Number(key)] = false;
-      next[seq] = true;
-      return next;
-    });
 
     try {
       const response = usePillFastPath
@@ -232,10 +262,11 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
     requestSeqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
+    clearAskThread(userId);
     setTurns([]);
     setExpandedStepsByTurn({});
     setQuestion("");
-    inputRef.current?.focus();
+    setTimeout(() => inputRef.current?.focus(), 0);
   }
 
   function onSubmit(e: FormEvent) {
@@ -243,164 +274,165 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
     void submitQuestion(question, "typed");
   }
 
+  const composer = (
+    <div className="min-w-0 flex-1">
+      <form onSubmit={onSubmit} className="flex gap-2" role="search" aria-label="Ask the Data">
+        <label htmlFor="ask-input" className="sr-only">
+          Ask a question about inventory
+        </label>
+        <div className="relative flex-1">
+          <input
+            ref={inputRef}
+            id="ask-input"
+            type="text"
+            value={question}
+            maxLength={ASK_QUESTION_MAX_CHARS}
+            onChange={(e) => setQuestion(e.target.value)}
+            placeholder={
+              hasThread
+                ? "Ask a follow-up…"
+                : 'Ask about stockouts, excess cash, or supplier delays…'
+            }
+            className={cx(inputClass, "h-9 w-full pr-16 text-[13.5px]")}
+            autoComplete="off"
+          />
+          {question.length > 0 ? (
+            <span className="tabular-nums pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-3">
+              {question.length}/{ASK_QUESTION_MAX_CHARS}
+            </span>
+          ) : null}
+        </div>
+        {isBusy ? (
+          <button
+            type="button"
+            onClick={handleStop}
+            className={cx(buttonClass.ghost, "h-9 border border-hairline")}
+            aria-label="Stop generating"
+          >
+            <Square size={11} aria-hidden /> Stop
+          </button>
+        ) : (
+          <button type="submit" className={cx(buttonClass.primary, "h-9")}>
+            Ask <CornerDownLeft size={13} aria-hidden />
+          </button>
+        )}
+      </form>
+      <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Sample questions">
+        {SAMPLE_ASK_QUESTIONS.map((q) => (
+          <button
+            key={q}
+            type="button"
+            disabled={isBusy}
+            onClick={() => void submitQuestion(q, "pill")}
+            className="rounded-full border border-hairline bg-subtle/70 px-2.5 py-0.5 text-left text-[11.5px] text-ink-2 transition-colors hover:border-brand/40 hover:bg-brand-soft hover:text-brand disabled:opacity-50"
+          >
+            {q}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+
+  // Idle state: compact horizontal bar with composer on top.
+  if (!hasThread) {
+    return (
+      <section aria-labelledby="ask-heading" className="rounded-[3px] border border-hairline bg-card">
+        <div className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-start lg:gap-6 lg:px-5">
+          <div className="shrink-0 pt-1 lg:w-[180px]">
+            <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[19px] font-semibold leading-tight text-ink">
+              <Sparkles size={14} aria-hidden className="text-brand" /> Ask the Data
+            </h2>
+          </div>
+          {composer}
+        </div>
+      </section>
+    );
+  }
+
+  // Active thread state: answers flow above; composer moves naturally to the bottom.
   return (
     <section aria-labelledby="ask-heading" className="rounded-[3px] border border-hairline bg-card">
-      <div className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-start lg:gap-6 lg:px-5">
-        <div className="shrink-0 lg:w-[220px]">
-          <p className="eyebrow flex items-center gap-1.5">
-            <Sparkles size={12} aria-hidden /> Grounded Assistant
-          </p>
-          <h2 id="ask-heading" className="font-display text-[19px] font-semibold leading-tight">
-            Ask the Data
-          </h2>
-          <p className="mt-0.5 text-[11.5px] leading-snug text-ink-3">
-            Every figure comes from read-only snapshot tools &amp; tenant-scoped SQL — never guessed text.
-          </p>
-        </div>
-        <div className="min-w-0 flex-1">
-          <form onSubmit={onSubmit} className="flex gap-2" role="search" aria-label="Ask the Data">
-            <label htmlFor="ask-input" className="sr-only">
-              Ask a question about inventory
-            </label>
-            <div className="relative flex-1">
-              <input
-                ref={inputRef}
-                id="ask-input"
-                type="text"
-                value={question}
-                maxLength={ASK_QUESTION_MAX_CHARS}
-                onChange={(e) => setQuestion(e.target.value)}
-                placeholder={
-                  hasThread
-                    ? "Ask a follow-up question in this thread…"
-                    : 'e.g. Which products will run out in the next 30 days? Or "Allocate $50k this week"'
-                }
-                className={cx(inputClass, "h-9 w-full pr-16 text-[13.5px]")}
-                autoComplete="off"
-              />
-              <span className="tabular-nums pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-3">
-                {question.length}/{ASK_QUESTION_MAX_CHARS}
-              </span>
-            </div>
-            {isBusy ? (
-              <button
-                type="button"
-                onClick={handleStop}
-                className={cx(buttonClass.ghost, "h-9 border border-hairline")}
-                aria-label="Stop generating"
-              >
-                <Square size={11} aria-hidden /> Stop
-              </button>
-            ) : (
-              <button type="submit" className={cx(buttonClass.primary, "h-9")}>
-                Ask <CornerDownLeft size={13} aria-hidden />
-              </button>
-            )}
-          </form>
-          <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Sample questions">
-            {SAMPLE_ASK_QUESTIONS.map((q) => (
-              <button
-                key={q}
-                type="button"
-                disabled={isBusy}
-                onClick={() => void submitQuestion(q, "pill")}
-                className="rounded-full border border-hairline bg-subtle/70 px-2.5 py-0.5 text-left text-[11.5px] text-ink-2 transition-colors hover:border-brand/40 hover:bg-brand-soft hover:text-brand disabled:opacity-50"
-              >
-                {q}
-              </button>
-            ))}
-          </div>
-          <p className="mt-1.5 text-[10.5px] text-ink-3">
-            Sample pills run instant deterministic checks on turn 1 · typed &amp; follow-up questions stream live multi-turn analysis (up to 15/min).
-          </p>
+      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-subtle/50 px-4 py-2.5 lg:px-5">
+        <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[16px] font-semibold leading-tight text-ink">
+          <Sparkles size={13} aria-hidden className="text-brand" /> Ask the Data
+        </h2>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={handleResetThread}
+            className="inline-flex items-center gap-1 text-[11.5px] font-medium text-brand hover:underline hover:underline-offset-2"
+          >
+            <RotateCcw size={12} aria-hidden /> New thread
+          </button>
+          <button
+            type="button"
+            onClick={handleResetThread}
+            className="inline-flex items-center gap-1 text-[11.5px] text-ink-3 hover:text-ink"
+            aria-label="Dismiss answer"
+          >
+            <X size={13} aria-hidden /> Dismiss
+          </button>
         </div>
       </div>
 
-      {hasThread ? (
-        <div className="border-t border-hairline bg-canvas/70" aria-live="polite">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-hairline/80 bg-subtle/50 px-4 py-2 lg:px-5">
-            <div className="flex items-center gap-2 text-[11.5px] text-ink-2">
-              <span className="font-semibold uppercase tracking-[0.06em] text-ink-3">Briefing thread</span>
-              <span className="tabular-nums text-ink-3">
-                · {turns.length} {turns.length === 1 ? "turn" : "turns"}
-              </span>
-              {completedCount > 0 ? (
-                <span className="hidden text-ink-3 sm:inline">
-                  · tab-only memory (last {ASK_HISTORY_MAX_MESSAGES} messages)
+      <div
+        ref={threadScrollRef}
+        className="relative max-h-[520px] divide-y divide-hairline overflow-y-auto bg-canvas/60 px-4 lg:px-5"
+        aria-live="polite"
+      >
+        {turns.map((turn, index) => {
+          const showSteps = expandedStepsByTurn[turn.id] ?? false;
+          const isLast = index === turns.length - 1;
+          return (
+            <article key={turn.id} ref={isLast ? lastTurnRef : undefined} className="py-4" data-testid="ask-turn">
+              <div className="mb-2.5 flex items-baseline gap-2">
+                <span className="tabular-nums shrink-0 font-mono text-[10.5px] text-ink-3">
+                  {String(index + 1).padStart(2, "0")}
                 </span>
+                <p className="text-[13px] text-ink-2">
+                  <span className="font-semibold text-ink">Q:</span> {turn.question}
+                </p>
+              </div>
+
+              {turn.status === "streaming" ? (
+                <StreamingTurnBody
+                  statusLabel={turn.statusLabel}
+                  traces={turn.traces}
+                  partialText={turn.partialText}
+                  onOpenSku={onOpenSku}
+                />
               ) : null}
-            </div>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={handleResetThread}
-                className="inline-flex items-center gap-1 text-[11.5px] font-medium text-brand hover:underline hover:underline-offset-2"
-              >
-                <RotateCcw size={12} aria-hidden /> New thread
-              </button>
-              <button
-                type="button"
-                onClick={handleResetThread}
-                className="inline-flex items-center gap-1 text-[11.5px] text-ink-3 hover:text-ink"
-                aria-label="Dismiss answer"
-              >
-                <X size={13} aria-hidden /> Dismiss
-              </button>
-            </div>
-          </div>
 
-          <div className="max-h-[680px] divide-y divide-hairline overflow-y-auto px-4 lg:px-5">
-            {turns.map((turn, index) => {
-              const showSteps = expandedStepsByTurn[turn.id] ?? index === turns.length - 1;
-              return (
-                <article key={turn.id} className="py-4" data-testid="ask-turn">
-                  <div className="mb-2.5 flex items-baseline gap-2">
-                    <span className="tabular-nums shrink-0 font-mono text-[10.5px] text-ink-3">
-                      {String(index + 1).padStart(2, "0")}
-                    </span>
-                    <p className="text-[12.5px] text-ink-2">
-                      <span className="font-semibold text-ink">Q:</span> {turn.question}
-                    </p>
-                  </div>
+              {turn.status === "error" ? (
+                <ErrorBanner
+                  message={turn.message}
+                  onRetry={
+                    turn.question.length >= 2
+                      ? () => void submitQuestion(turn.question, "typed")
+                      : undefined
+                  }
+                />
+              ) : null}
 
-                  {turn.status === "streaming" ? (
-                    <StreamingTurnBody
-                      statusLabel={turn.statusLabel}
-                      traces={turn.traces}
-                      partialText={turn.partialText}
-                      onOpenSku={onOpenSku}
-                    />
-                  ) : null}
+              {turn.status === "done" ? (
+                <AskResult
+                  response={turn.response}
+                  onAsk={(q) => void submitQuestion(q, "typed")}
+                  onOpenSku={onOpenSku}
+                  showSteps={showSteps}
+                  onToggleSteps={() =>
+                    setExpandedStepsByTurn((prev) => ({ ...prev, [turn.id]: !showSteps }))
+                  }
+                />
+              ) : null}
+            </article>
+          );
+        })}
+      </div>
 
-                  {turn.status === "error" ? (
-                    <ErrorBanner
-                      message={turn.message}
-                      onRetry={
-                        turn.question.length >= 2
-                          ? () => void submitQuestion(turn.question, "typed")
-                          : undefined
-                      }
-                    />
-                  ) : null}
-
-                  {turn.status === "done" ? (
-                    <AskResult
-                      response={turn.response}
-                      onAsk={(q) => void submitQuestion(q, "typed")}
-                      onOpenSku={onOpenSku}
-                      showSteps={showSteps}
-                      onToggleSteps={() =>
-                        setExpandedStepsByTurn((prev) => ({ ...prev, [turn.id]: !showSteps }))
-                      }
-                    />
-                  ) : null}
-                </article>
-              );
-            })}
-            <div ref={threadEndRef} />
-          </div>
-        </div>
-      ) : null}
+      <div className="border-t border-hairline bg-card px-4 py-3 lg:px-5">
+        {composer}
+      </div>
     </section>
   );
 }
@@ -446,11 +478,6 @@ function StreamingTurnBody({
         <div className="space-y-2 pt-0.5">
           <Skeleton className="h-4 w-3/4" />
           <Skeleton className="h-3 w-1/2" />
-          <div className="grid grid-cols-3 gap-3 pt-1">
-            <Skeleton className="h-9" />
-            <Skeleton className="h-9" />
-            <Skeleton className="h-9" />
-          </div>
         </div>
       )}
     </div>
@@ -516,11 +543,14 @@ function AskResult({
 
   const source = sourceTagFor(response);
   const traces = response.toolTrace ?? [];
+  const hasSql = traces.some((trace) => Boolean(trace.sql));
   const hasNarrative = Boolean(response.narrative && response.narrative.trim().length > 0);
   const traceHeading =
     traces.length > 0
-      ? `Reasoning & tool trace (${traces.length} ${traces.length === 1 ? "tool" : "tools"})`
-      : `Reasoning steps (${response.reasoningSteps.length})`;
+      ? hasSql
+        ? `Reasoning & SQL (${traces.length})`
+        : `Reasoning (${traces.length} ${traces.length === 1 ? "tool" : "tools"})`
+      : `Reasoning (${response.reasoningSteps.length})`;
 
   return (
     <div className="space-y-3">
@@ -535,23 +565,17 @@ function AskResult({
           </p>
         )}
         <div className="flex shrink-0 items-center gap-1.5">
-          <Tag tone={source.tone} title="Answer generation source">
+          <Tag tone={source.tone} title="Answer source">
             {source.label}
           </Tag>
-          <Tag mono>{response.intent === "grounded_assistant" ? "assistant" : response.intent}</Tag>
+          {response.intent !== "grounded_assistant" && response.intent !== "assistant_intro" ? (
+            <Tag mono>{response.intent}</Tag>
+          ) : null}
         </div>
       </div>
 
       {response.providerNote ? (
         <p className="text-[11.5px] italic text-warning">{response.providerNote}</p>
-      ) : null}
-
-      {response.appliedFilters.length > 0 ? (
-        <div className="flex flex-wrap gap-1">
-          {response.appliedFilters.map((f) => (
-            <Tag key={f}>{f}</Tag>
-          ))}
-        </div>
       ) : null}
 
       {response.summaryMetrics.length > 0 ? (
@@ -579,23 +603,33 @@ function AskResult({
         </dl>
       ) : null}
 
+      <AskTable response={response} onOpenSku={onOpenSku} />
+
       <div>
         <button
           type="button"
           onClick={onToggleSteps}
           aria-expanded={showSteps}
-          className="flex items-center gap-1 text-[12px] font-medium text-ink-2 hover:text-ink"
+          className="flex items-center gap-1 text-[11.5px] font-medium text-ink-3 hover:text-ink"
         >
           {showSteps ? (
-            <ChevronDown size={13} aria-hidden />
+            <ChevronDown size={12} aria-hidden />
           ) : (
-            <ChevronRight size={13} aria-hidden />
+            <ChevronRight size={12} aria-hidden />
           )}{" "}
           {traceHeading}
         </button>
 
         {showSteps ? (
-          <div className="mt-1.5 space-y-2 border-l border-hairline pl-3">
+          <div className="mt-2 space-y-2 border-l border-hairline pl-3">
+            {response.appliedFilters.length > 0 ? (
+              <div className="flex flex-wrap gap-1">
+                {response.appliedFilters.map((f) => (
+                  <Tag key={f}>{f}</Tag>
+                ))}
+              </div>
+            ) : null}
+
             {traces.length > 0 ? (
               <ul className="space-y-1.5" data-testid="ask-tool-trace">
                 {traces.map((trace, i) => (
@@ -609,7 +643,7 @@ function AskResult({
                         <span className="font-mono text-[10.5px] text-ink-3">{trace.tool}</span>
                         {trace.sql ? (
                           <Tag tone="healthy" title="Executed as meridian_ai_reader inside a READ ONLY transaction with tenant RLS">
-                            read-only · tenant RLS
+                            read-only · RLS
                           </Tag>
                         ) : null}
                       </div>
@@ -633,7 +667,7 @@ function AskResult({
               </ul>
             ) : null}
 
-            <ol className="space-y-1 text-[12.5px] text-ink-2">
+            <ol className="space-y-1 text-[12px] text-ink-2">
               {response.reasoningSteps.map((step, i) => (
                 <li key={`${i}-${step}`} className="tabular-nums flex gap-2">
                   <span className="w-4 shrink-0 text-right text-ink-3">{i + 1}.</span>
@@ -641,23 +675,20 @@ function AskResult({
                 </li>
               ))}
             </ol>
+
+            {response.assumptions.length > 0 ? (
+              <ul className="space-y-0.5 text-[11px] text-ink-3">
+                {response.assumptions.map((a) => (
+                  <li key={a}>· {a}</li>
+                ))}
+              </ul>
+            ) : null}
+            <p className="tabular-nums font-mono text-[10px] text-ink-3">
+              {response.requestId} · as of {formatShortDate(response.asOfDate)}
+            </p>
           </div>
         ) : null}
       </div>
-
-      <AskTable response={response} onOpenSku={onOpenSku} />
-
-      {response.assumptions.length > 0 ? (
-        <ul className="space-y-0.5 text-[11.5px] text-ink-3">
-          {response.assumptions.map((a) => (
-            <li key={a}>· {a}</li>
-          ))}
-        </ul>
-      ) : null}
-      <p className="tabular-nums font-mono text-[10.5px] text-ink-3">
-        request {response.requestId} · snapshot {response.snapshotId} · as of{" "}
-        {formatShortDate(response.asOfDate)}
-      </p>
     </div>
   );
 }
@@ -697,13 +728,12 @@ function AskTable({
   response: Extract<AskResponseDto, { status: "answered" }>;
   onOpenSku: (sku: string) => void;
 }) {
-  // Pure conversational / policy / identity turns carry no columns — do not render an empty dashed box.
   if (response.columns.length === 0) return null;
 
   if (response.rows.length === 0) {
     return (
       <p className="rounded-[3px] border border-dashed border-hairline px-3 py-4 text-center text-[13px] text-ink-3">
-        No matching rows for this question in the current snapshot.
+        No matching rows in the current snapshot.
       </p>
     );
   }
@@ -713,22 +743,20 @@ function AskTable({
     : response.columns.some((c) => c.key === "supplier_code")
       ? "supplier_code"
       : response.columns[0]?.key;
-  const hasCitation = citeKey !== undefined && response.rows.some((row) => Boolean(row.href));
   return (
     <div>
       <p className="tabular-nums mb-1 text-[11.5px] text-ink-3" data-testid="ask-total">
         {response.totalIsTruncated ? (
           <>
-            Showing first <span data-testid="ask-total-count">{response.returnedCount}</span> rows (more match — narrow or aggregate query)
+            Showing first <span data-testid="ask-total-count">{response.returnedCount}</span> rows (more match)
           </>
         ) : (
           <>
-            <span data-testid="ask-total-count">{response.totalMatchCount}</span> total match
+            <span data-testid="ask-total-count">{response.totalMatchCount}</span> match
             {response.totalMatchCount === 1 ? "" : "es"}
-            {truncated ? ` · showing first ${response.returnedCount}` : ""}
+            {truncated ? ` · showing ${response.returnedCount}` : ""}
           </>
         )}
-        {hasCitation ? " · click a citation to drill in" : ""}
       </p>
       <div className="overflow-x-auto rounded-[3px] border border-hairline bg-card">
         <table className="tabular-nums w-full min-w-[560px] text-[12.5px]">
@@ -747,9 +775,6 @@ function AskTable({
                   {c.label}
                 </th>
               ))}
-              <th scope="col" className="px-2.5 py-1.5 text-left font-semibold">
-                Source
-              </th>
             </tr>
           </thead>
           <tbody>
@@ -794,7 +819,6 @@ function AskTable({
                       </td>
                     );
                   })}
-                  <td className="px-2.5 py-1.5 font-mono text-[10.5px] text-ink-3">{row.sourceRef}</td>
                 </tr>
               );
             })}

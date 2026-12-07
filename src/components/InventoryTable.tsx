@@ -59,8 +59,24 @@ function toParams(f: Filters, override: Partial<InventoryListParams> = {}): Inve
   };
 }
 
-export function InventoryTable({ initial, snapshot, suppliers, onOpenSku, activeSku }: { initial: InventoryListResponseDto; snapshot: SnapshotSummaryDto; suppliers: readonly SupplierOption[]; onOpenSku: (sku: string) => void; activeSku: string | null }) {
-  const [filters, setFilters] = useState<Filters>(DEFAULT_FILTERS);
+export function InventoryTable({
+  initial,
+  snapshot,
+  suppliers,
+  onOpenSku,
+  activeSku,
+  selectedCategory = "",
+  onCategoryChange,
+}: {
+  initial: InventoryListResponseDto;
+  snapshot: SnapshotSummaryDto;
+  suppliers: readonly SupplierOption[];
+  onOpenSku: (sku: string) => void;
+  activeSku: string | null;
+  selectedCategory?: CategoryCode | "";
+  onCategoryChange?: (cat: CategoryCode | "") => void;
+}) {
+  const [filters, setFilters] = useState<Filters>(() => ({ ...DEFAULT_FILTERS, category: selectedCategory }));
   const [query, setQuery] = useState("");
   const [data, setData] = useState<InventoryListResponseDto>(initial);
   const [loading, setLoading] = useState(false);
@@ -98,10 +114,19 @@ export function InventoryTable({ initial, snapshot, suppliers, onOpenSku, active
     };
   }, [filters, attempt]);
 
-  const update = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, page: 1, ...patch }));
+  // Sync external category picks (e.g. clicking a category bar in MorningVisuals).
+  useEffect(() => {
+    setFilters((f) => (f.category === selectedCategory ? f : { ...f, category: selectedCategory, page: 1 }));
+  }, [selectedCategory]);
+
+  const update = (patch: Partial<Filters>) => {
+    if ("category" in patch && patch.category !== undefined) onCategoryChange?.(patch.category);
+    setFilters((f) => ({ ...f, page: 1, ...patch }));
+  };
   const isFiltered = filters.q !== "" || filters.reason !== "all" || filters.category !== "" || filters.supplierCode !== "" || filters.channel !== "all";
   const clearAll = () => {
     setQuery("");
+    onCategoryChange?.("");
     setFilters((f) => ({ ...DEFAULT_FILTERS, pageSize: f.pageSize, sort: f.sort }));
   };
 
@@ -141,13 +166,10 @@ export function InventoryTable({ initial, snapshot, suppliers, onOpenSku, active
     <section aria-labelledby="priority-heading" className="rounded-[3px] border border-hairline bg-card">
       <div className="border-b border-hairline px-4 pb-3 pt-4 lg:px-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <p className="eyebrow">Ranked by priority score · all products</p>
-            <h2 id="priority-heading" className="font-display text-[19px] font-semibold leading-tight">Priority &amp; full catalog</h2>
-          </div>
+          <h2 id="priority-heading" className="font-display text-[19px] font-semibold leading-tight">Priority &amp; full catalog</h2>
           <div className="tabular-nums flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-ink-3">
-            <span>Filtered 30d exposure <strong className="text-critical">{formatCurrencyCents(data.filteredExposure30dCents, { compact: true })}</strong></span>
-            <span>Filtered excess at cost <strong className="text-excess">{formatCurrencyCents(data.filteredExcessCashCents, { compact: true })}</strong></span>
+            <span>Exposure <strong className="text-critical">{formatCurrencyCents(data.filteredExposure30dCents, { compact: true })}</strong></span>
+            <span>Excess <strong className="text-excess">{formatCurrencyCents(data.filteredExcessCashCents, { compact: true })}</strong></span>
           </div>
         </div>
 
@@ -311,6 +333,56 @@ function ActionCell({ item }: { item: InventoryListItemDto }) {
   );
 }
 
+function StockGauge({ item }: { item: InventoryListItemDto }) {
+  const rop = item.reorderPointUnits;
+  const avail = item.availableUnits;
+  const inbound = item.firmInboundUnits;
+  const position = avail + inbound;
+  const isExcess = item.excessUnits > 0;
+  const isUrgent = item.firstDeficitDay !== null && item.firstDeficitDay <= 30;
+  const scale = rop > 0 ? Math.max(rop * 2.2, position, 1) : Math.max(position, 1);
+  const availPct = Math.min(100, Math.round((avail / scale) * 100));
+  const inboundPct = Math.min(100 - availPct, Math.round((inbound / scale) * 100));
+  const ropPct = rop > 0 ? Math.min(96, Math.max(4, Math.round((rop / scale) * 100))) : null;
+
+  const barTone = isUrgent
+    ? "bg-critical"
+    : item.primaryReason === "late_supplier"
+      ? "bg-warning"
+      : isExcess
+        ? "bg-[#8c6223]"
+        : item.primaryReason === "rop_trigger"
+          ? "bg-rop"
+          : "bg-healthy";
+
+  const tooltip =
+    rop > 0
+      ? `${formatUnits(avail)} avail${inbound > 0 ? ` + ${formatUnits(inbound)} inbound` : ""} vs ROP ${formatUnits(rop)} (${Math.round((position / rop) * 100)}%)`
+      : `${formatUnits(avail)} avail · idle SKU (ROP 0)`;
+
+  return (
+    <div className="ml-auto mt-1 flex w-[88px] items-center" title={tooltip} aria-hidden>
+      <div className="relative h-[5px] w-full overflow-hidden rounded-[1.5px] bg-subtle">
+        {availPct > 0 ? (
+          <div className={cx("absolute inset-y-0 left-0", barTone)} style={{ width: `${Math.max(3, availPct)}%` }} />
+        ) : null}
+        {inboundPct > 0 ? (
+          <div
+            className={cx("absolute inset-y-0 opacity-35", barTone)}
+            style={{ left: `${availPct}%`, width: `${Math.max(2, inboundPct)}%` }}
+          />
+        ) : null}
+        {ropPct !== null ? (
+          <div
+            className="absolute inset-y-0 w-[1.5px] bg-ink/75"
+            style={{ left: `${ropPct}%` }}
+          />
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 function StockCell({ item }: { item: InventoryListItemDto }) {
   return (
     <div className="tabular-nums space-y-0.5 text-right text-[12px]">
@@ -318,6 +390,7 @@ function StockCell({ item }: { item: InventoryListItemDto }) {
       <div className="text-ink-2">{item.firmInboundUnits > 0 ? `+${formatUnits(item.firmInboundUnits)} firm inbound` : "No firm inbound"}</div>
       {item.uncertainOverdueUnits > 0 ? <div className="text-warning">{formatUnits(item.uncertainOverdueUnits)} uncertain overdue</div> : null}
       <div className={cx(item.daysOfSupply !== null && item.daysOfSupply < 14 ? "text-critical" : "text-ink-3")}>DOS {formatDos(item.daysOfSupply)}</div>
+      <StockGauge item={item} />
     </div>
   );
 }

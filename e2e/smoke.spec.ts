@@ -180,16 +180,16 @@ test("2 · sign-in rejects a bad password inline and lands on the reconciled coc
   await expect(page).toHaveURL(/\/$/);
 
   await expect(page.getByRole("link", { name: /Meridian Home Goods/ })).toBeVisible();
-  await expect(page.getByText(/Meridian Home Goods · Morning of Dec 7, 2026/)).toBeVisible();
-  await expect(page.getByText("of 200 SKUs", { exact: true })).toBeVisible();
-  const economics = page.locator("header p.tabular-nums").filter({ hasText: "annual net sales" });
+  await expect(page.getByRole("heading", { name: "Morning Priority Briefing" })).toBeVisible();
+  await expect(page.getByText("of 200", { exact: true })).toBeVisible();
+  const economics = page.locator("header p.tabular-nums").filter({ hasText: "annual sales" });
   await expect(economics).toContainText("$80.00M");
   await expect(economics).toContainText("35.0% GM");
   await expect(economics).toContainText("60.0% GM");
 
   // Exposure and excess are two separate KPI cards.
-  const exposure = page.locator("dl > div").filter({ hasText: "30-day contribution exposure" });
-  const excess = page.locator("dl > div").filter({ hasText: "Excess cash tied up" });
+  const exposure = page.locator("dl > div").filter({ hasText: "30d exposure" });
+  const excess = page.locator("dl > div").filter({ hasText: "Excess cash" });
   await expect(exposure).toHaveCount(1);
   await expect(excess).toHaveCount(1);
   await expect(exposure.locator("dd").first()).toHaveText(/^\$[\d.]+[kM]$/);
@@ -401,6 +401,42 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
   await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
   await expect(ask.getByText("No matching rows")).toHaveCount(0);
+
+  // Composer flips below the thread once a conversation is active.
+  const turnBox = await ask.getByTestId("ask-turn").first().boundingBox();
+  const inputBox = await input.boundingBox();
+  expect(turnBox && inputBox && inputBox.y > turnBox.y).toBe(true);
+
+  // Ask thread persists across /suppliers navigation in the same tab (sessionStorage, zero server storage).
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Suppliers" }).click();
+  await expect(page).toHaveURL(/\/suppliers/);
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Morning Cockpit" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(ask.getByTestId("ask-turn")).toHaveCount(1);
+  await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
+
+  // Visual strip: runway + category risk split filter sync.
+  const visuals = page.getByTestId("morning-visuals");
+  await expect(visuals).toBeVisible();
+  const filterResp = page.waitForResponse((r) => r.url().includes("/api/inventory?") && r.url().includes("category=kitchen_cookware") && r.status() === 200);
+  await visuals.getByRole("button", { name: /Kitchen/i }).click();
+  await filterResp;
+  await expect(page.locator("#f-cat")).toHaveValue("kitchen_cookware");
+  await visuals.getByRole("button", { name: /Clear filter/i }).click();
+  await expect(page.locator("#f-cat")).toHaveValue("");
+
+  // Footer glossary starts collapsed and expands on click.
+  const glossaryBtn = page.getByRole("button", { name: /Glossary & acronyms/i });
+  await expect(glossaryBtn).toHaveAttribute("aria-expanded", "false");
+  await glossaryBtn.click();
+  await expect(glossaryBtn).toHaveAttribute("aria-expanded", "true");
+  await expect(page.locator("#meridian-glossary")).toContainText("Stock Keeping Unit");
+  await expect(page.locator("#meridian-glossary")).toContainText("Direct-to-Consumer");
+  await expect(page.locator("#meridian-glossary")).toContainText("Supplier Code");
+  await page.locator("#meridian-glossary").scrollIntoViewIfNeeded();
+  await shot(page, "live-glossary-1440.png");
+  await glossaryBtn.click();
+  await expect(glossaryBtn).toHaveAttribute("aria-expanded", "false");
 });
 
 test("6m · Ask the Data focused check on mobile (1 ask)", async ({ page, baseURL }, info) => {

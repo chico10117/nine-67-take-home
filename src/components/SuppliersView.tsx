@@ -52,8 +52,10 @@ export function SuppliersView({ data, initialSupplierCode }: { data: SuppliersRe
   return (
     <div className="space-y-5">
       <header>
-        <p className="eyebrow tabular-nums">Supplier reliability · Morning of {formatShortDate(data.asOfDate)} · OTD over trailing 180 days</p>
-        <h1 className="font-display mt-1 text-[30px] font-semibold leading-[1.1] md:text-[34px]">Suppliers</h1>
+        <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-1">
+          <h1 className="font-display text-[30px] font-semibold leading-[1.1] md:text-[34px]">Suppliers</h1>
+          <p className="text-[12px] text-ink-3">Trailing 180-day OTD</p>
+        </div>
         <div className="rule-double mt-3" />
       </header>
 
