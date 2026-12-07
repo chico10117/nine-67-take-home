@@ -48,9 +48,10 @@ jobs:
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
           AI_READONLY_DATABASE_URL: ${{ secrets.AI_READONLY_DATABASE_URL }}
+          DEMO_USER_EMAIL: ${{ secrets.DEMO_USER_EMAIL }}
           ROLLOVER_AS_OF_DATE: ${{ inputs.as_of_date }}
         run: |
           npm run db:rollover
-          if [ -n "${DATABASE_URL:-}" ]; then
+          if [ -n "${DATABASE_URL:-}" ] && [ -n "${DEMO_USER_EMAIL:-}" ]; then
             npm run db:verify
           fi
