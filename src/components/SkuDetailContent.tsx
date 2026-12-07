@@ -468,8 +468,8 @@ function Simulator({ detail, onResult }: { detail: SkuDetailDto; onResult: (r: S
 // ─────────────────────────────── Supplier matrix ───────────────────────────────
 
 function SupplierMatrix({ options, selectedId, comparisonHorizonDays }: { options: readonly SupplierOptionDto[]; selectedId: string | null; comparisonHorizonDays: number }) {
-  if (options.length === 0) return <p className="text-[13px] text-ink-3">No approved supplier options.</p>;
   const [showAll, setShowAll] = useState(false);
+  if (options.length === 0) return <p className="text-[13px] text-ink-3">No approved supplier options.</p>;
   const rows: { label: string; render: (o: SupplierOptionDto) => ReactNode; hint?: string; key?: true }[] = [
     { label: "Mode · variant", render: (o) => <span className="capitalize">{o.mode} · {o.variant.replace("_", " ")}</span> },
     { label: "MOQ / pack", render: (o) => `${formatUnits(o.moqUnits)} / ${formatUnits(o.packSizeUnits)}` },

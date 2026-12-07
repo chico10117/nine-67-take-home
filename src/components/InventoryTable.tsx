@@ -321,7 +321,8 @@ function actionDetail(item: InventoryListItemDto): string {
     case "stop_buying":
       return `${formatUnits(item.excessUnits)} u over`;
     default:
-      return "";
+      // SPEC §2 / acceptance #6: healthy holds still show the preferred future source.
+      return item.recommendedSupplierCode ? `Pref. ${item.recommendedSupplierCode}` : "";
   }
 }
 
