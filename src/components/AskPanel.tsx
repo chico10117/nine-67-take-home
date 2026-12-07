@@ -12,7 +12,7 @@ const MAX_LEN = 300;
 
 const SOURCE_LABEL = {
   local_rule: { label: "deterministic", tone: "healthy" },
-  anthropic: { label: "anthropic", tone: "brand" },
+  openai: { label: "openai · gpt-6-luna", tone: "brand" },
   local_fallback: { label: "fallback", tone: "warning" },
 } as const;
 

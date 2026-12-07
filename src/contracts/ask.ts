@@ -140,7 +140,7 @@ export const AskRowSchema = z
   .strict();
 export type AskRow = z.infer<typeof AskRowSchema>;
 
-export const AskParserSourceSchema = z.enum(["local_rule", "anthropic", "local_fallback"]);
+export const AskParserSourceSchema = z.enum(["local_rule", "openai", "local_fallback"]);
 export type AskParserSource = z.infer<typeof AskParserSourceSchema>;
 
 export const AskCandidateSchema = z

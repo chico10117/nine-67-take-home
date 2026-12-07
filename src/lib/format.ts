@@ -25,10 +25,14 @@ export function formatCurrencyCents(cents: number, options: CurrencyFormatOption
   const dollars = Math.abs(cents) / 100;
   let body: string;
   if (compact) {
-    if (dollars >= 1_000_000_000) body = `${(dollars / 1_000_000_000).toFixed(2)}B`;
-    else if (dollars >= 1_000_000) body = `${(dollars / 1_000_000).toFixed(dollars >= 100_000_000 ? 0 : 2)}M`;
-    else if (dollars >= 1_000) body = `${(dollars / 1_000).toFixed(1)}k`;
-    else body = dollars.toFixed(0);
+    if (dollars >= 1_000_000_000) body = `${(Math.round(Math.abs(cents) / 1_000_000_000) / 100).toFixed(2)}B`;
+    else if (dollars >= 1_000_000) {
+      body =
+        dollars >= 100_000_000
+          ? `${Math.round(dollars / 1_000_000)}M`
+          : `${(Math.round(Math.abs(cents) / 1_000_000) / 100).toFixed(2)}M`;
+    } else if (dollars >= 1_000) body = `${(Math.round(Math.abs(cents) / 10_000) / 10).toFixed(1)}k`;
+    else body = Math.round(dollars).toFixed(0);
   } else if (showCents) {
     body = dollars.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   } else {
@@ -128,7 +132,11 @@ export function escapeCsvCell(value: string | number | boolean | null | undefine
   if (typeof value === "number") return Number.isFinite(value) ? String(value) : "";
   if (typeof value === "boolean") return value ? "true" : "false";
   let text = value;
-  if (CSV_FORMULA_TRIGGERS.some((trigger) => text.startsWith(trigger))) {
+  const trimmedStart = text.trimStart();
+  if (
+    CSV_FORMULA_TRIGGERS.some((trigger) => text.startsWith(trigger)) ||
+    (trimmedStart.length > 0 && CSV_FORMULA_TRIGGERS.some((trigger) => trimmedStart.startsWith(trigger)))
+  ) {
     text = `'${text}`;
   }
   if (/[",\r\n]/.test(text) || text !== text.trim()) {
