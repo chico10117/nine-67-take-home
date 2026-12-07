@@ -4,8 +4,8 @@ import { ShieldCheck } from "lucide-react";
 import { getServerSession, sanitizeNextPath } from "@/access";
 import { MeridianMark } from "@/components/AppShell";
 import { LoginForm } from "@/components/LoginForm";
-import { DEFAULT_AS_OF_DATE, POLICY_VERSION } from "@/contracts";
-import { formatShortDate } from "@/lib/format";
+import { POLICY_VERSION } from "@/contracts";
+import { formatShortDate, todayBusinessIso } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +34,7 @@ export default async function LoginPage({ searchParams }: LoginPageProps) {
           <dl className="tabular-nums flex gap-8 text-[12px]">
             <div>
               <dt className="text-ink-3">Snapshot</dt>
-              <dd className="font-medium text-ink">{formatShortDate(DEFAULT_AS_OF_DATE)}</dd>
+              <dd className="font-medium text-ink">{formatShortDate(todayBusinessIso())}</dd>
             </div>
             <div>
               <dt className="text-ink-3">Policy</dt>

@@ -456,14 +456,20 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await expect(turns).toHaveCount(0);
   await expect(ask.getByRole("button", { name: "Conversation history" })).toContainText("1");
 
-  // (5) Conversational identity offline → warm intro with NO empty "No matching rows" box.
+  // (5) Conversational identity offline → warm intro with NO empty "No matching rows" box,
+  //     and pressing Enter keeps keyboard focus inside #ask-input after the composer flips to the bottom.
   const introDone = page.waitForResponse((r) => r.url().endsWith("/api/ask/stream") && r.request().method() === "POST");
   await input.fill("who are you?");
-  await ask.getByRole("button", { name: "Ask", exact: true }).click();
+  await input.press("Enter");
+  await expect(input).toBeFocused();
   expect((await introDone).status()).toBe(200);
   await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
   await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
   await expect(ask.getByText("No matching rows")).toHaveCount(0);
+  await expect(input).toBeFocused();
+  await page.keyboard.type("follow up");
+  await expect(input).toHaveValue("follow up");
+  await input.fill("");
 
   // Composer flips below the thread once a conversation is active.
   const turnBox = await ask.getByTestId("ask-turn").first().boundingBox();

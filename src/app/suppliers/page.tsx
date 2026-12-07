@@ -25,7 +25,7 @@ export default async function SuppliersPage({ searchParams }: { searchParams: Pr
   const requested = parseSupplierParam(params.supplier);
   const initialSupplierCode = requested && data.suppliers.some((s) => s.supplierCode === requested) ? requested : undefined;
   return (
-    <AppShell user={toShellUser(user)}>
+    <AppShell user={toShellUser(user)} asOfDate={data.asOfDate}>
       <SuppliersView data={data} {...(initialSupplierCode ? { initialSupplierCode } : {})} />
     </AppShell>
   );

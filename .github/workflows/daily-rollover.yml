@@ -1,0 +1,57 @@
+name: Daily Demo Snapshot Rollover
+
+on:
+  schedule:
+    # 05:05 UTC = 00:05 AM EST (US Eastern) — advances the demo snapshot to today's morning date.
+    - cron: "5 5 * * *"
+  workflow_dispatch:
+    inputs:
+      as_of_date:
+        description: "Optional explicit YYYY-MM-DD target date (defaults to today in America/New_York)"
+        required: false
+        type: string
+
+concurrency:
+  group: daily-snapshot-rollover
+  cancel-in-progress: false
+
+jobs:
+  rollover:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Check rollover secret
+        id: check
+        env:
+          HAS_MIGRATION_URL: ${{ secrets.MIGRATION_DATABASE_URL != '' }}
+        run: |
+          if [ "$HAS_MIGRATION_URL" != "true" ]; then
+            echo "::notice::MIGRATION_DATABASE_URL secret is not configured; skipping demo rollover."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install dependencies
+        if: steps.check.outputs.enabled == 'true'
+        run: npm ci
+
+      - name: Roll snapshot forward and verify invariants
+        if: steps.check.outputs.enabled == 'true'
+        env:
+          MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          AI_READONLY_DATABASE_URL: ${{ secrets.AI_READONLY_DATABASE_URL }}
+          DEMO_USER_EMAIL: ${{ secrets.DEMO_USER_EMAIL }}
+          ROLLOVER_AS_OF_DATE: ${{ inputs.as_of_date }}
+        run: |
+          npm run db:rollover
+          if [ -n "${DATABASE_URL:-}" ] && [ -n "${DEMO_USER_EMAIL:-}" ]; then
+            npm run db:verify
+          fi

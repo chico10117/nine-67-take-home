@@ -72,7 +72,7 @@ export default async function HomePage() {
   );
 
   return (
-    <AppShell user={toShellUser(user)}>
+    <AppShell user={toShellUser(user)} asOfDate={snapshot.asOfDate} policyVersion={snapshot.policyVersion}>
       <MorningCockpit
         userId={user.id}
         snapshot={snapshot}

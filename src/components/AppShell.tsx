@@ -4,8 +4,10 @@ import { useEffect, useState, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, Menu, X } from "lucide-react";
+import { DEFAULT_AS_OF_DATE, POLICY_VERSION } from "@/contracts";
 import { clearAllAskThreads } from "@/lib/ask-storage";
-import { logout, SNAPSHOT_LABEL } from "@/lib/data-source";
+import { logout } from "@/lib/data-source";
+import { formatShortDate } from "@/lib/format";
 import { GlossaryFooter } from "./GlossaryFooter";
 import type { ShellUser } from "./shell-user";
 import { cx } from "./ui";
@@ -26,12 +28,23 @@ export function MeridianMark({ className }: { className?: string }) {
   );
 }
 
-export function AppShell({ children, user }: { children: ReactNode; user: ShellUser }) {
+export function AppShell({
+  children,
+  user,
+  asOfDate = DEFAULT_AS_OF_DATE,
+  policyVersion = POLICY_VERSION,
+}: {
+  children: ReactNode;
+  user: ShellUser;
+  asOfDate?: string;
+  policyVersion?: string;
+}) {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const roleLabel = user.readOnly ? "Read-only" : user.role === "admin" ? "Admin" : "Operator";
+  const snapshotLabel = `As of ${formatShortDate(asOfDate)} · ${policyVersion}`;
 
   useEffect(() => setMenuOpen(false), [pathname]);
 
@@ -68,7 +81,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
             </span>
           </Link>
           <span className="tabular-nums hidden whitespace-nowrap rounded-full border border-hairline bg-card px-2.5 py-0.5 text-[11px] text-ink-2 xl:inline-block">
-            {SNAPSHOT_LABEL}
+            {snapshotLabel}
           </span>
 
           <nav aria-label="Primary" className="ml-auto hidden items-center gap-1 md:flex">
@@ -112,7 +125,7 @@ export function AppShell({ children, user }: { children: ReactNode; user: ShellU
 
         {menuOpen ? (
           <div id="mobile-nav" className="border-t border-hairline bg-card px-4 pb-4 pt-2 md:hidden">
-            <p className="tabular-nums py-2 text-[11px] text-ink-3">{SNAPSHOT_LABEL}</p>
+            <p className="tabular-nums py-2 text-[11px] text-ink-3">{snapshotLabel}</p>
             <nav aria-label="Primary mobile" className="flex flex-col">
               {NAV.map((item) => (
                 <Link key={item.href} href={item.href} aria-current={isActive(item.href) ? "page" : undefined} className={cx("border-b border-hairline py-2.5 text-[14px] font-medium", isActive(item.href) ? "text-brand" : "text-ink")}>

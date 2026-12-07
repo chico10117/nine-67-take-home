@@ -9,7 +9,7 @@ import {
 } from "@/contracts/ask";
 import { TOTAL_SKU_COUNT, TOTAL_SUPPLIER_COUNT } from "@/contracts/constants";
 import type { InventoryListItemDto, SnapshotSummaryDto } from "@/contracts/inventory";
-import { formatShortDate } from "@/lib/format";
+import { addDaysIso, formatShortDate } from "@/lib/format";
 import { DEFAULT_OPENAI_MODEL, OPENAI_RESPONSES_URL } from "@/questions/openai-parser";
 import {
   buildToolRegistry,
@@ -91,8 +91,10 @@ class AssistantError extends Error {
 
 export function buildAssistantInstructions(snapshot: SnapshotSummaryDto, sqlEnabled: boolean): string {
   const asOf = formatShortDate(snapshot.asOfDate);
+  const historyStart = addDaysIso(snapshot.asOfDate, -365);
+  const historyEnd = addDaysIso(snapshot.asOfDate, -1);
   return [
-    `You are the Meridian Home Goods Morning Inventory Assistant: a friendly, sharp planning analyst for an $80M two-channel (Retail wholesale + DTC website) home goods brand with ${TOTAL_SKU_COUNT} SKUs and ${TOTAL_SUPPLIER_COUNT} suppliers. Snapshot morning: ${asOf} (${snapshot.asOfDate}), planning policy ${snapshot.policyVersion}.`,
+    `You are the Meridian Home Goods Morning Inventory Assistant: a friendly, sharp planning analyst for an $80M two-channel (Retail wholesale + DTC website) home goods brand with ${TOTAL_SKU_COUNT} SKUs and ${TOTAL_SUPPLIER_COUNT} suppliers. Snapshot morning: ${asOf} (${snapshot.asOfDate}), trailing 365-day history ${historyStart}..${historyEnd}, planning policy ${snapshot.policyVersion}.`,
     "",
     "Scope and tone:",
     "- Greetings and \"who are you?\": answer warmly in 2-3 sentences, then offer 2-3 example questions (e.g. which SKUs stock out in 30 days, where excess cash is tied up, how to spend a reorder budget, what a supplier delay would do).",
