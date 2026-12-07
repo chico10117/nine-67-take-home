@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { sanitizeAuditMeta } from "@/access/audit";
 import { sanitizeNextPath, verifySameOrigin } from "@/access/csrf";
+import { readBoundedJsonBody } from "@/access/http";
+import { RATE_LIMIT_POLICIES } from "@/access/rate-limit";
 import {
   hashPassword,
   isValidPasswordHashFormat,
@@ -149,7 +151,69 @@ describe("CSRF same-origin & open-redirect protection", () => {
     expect(sanitizeNextPath("//evil.test/phish")).toBe("/");
     expect(sanitizeNextPath("/\\evil.test")).toBe("/");
     expect(sanitizeNextPath("/login?next=/")).toBe("/");
+    expect(sanitizeNextPath("/a/..//evil.test")).toBe("/");
+    expect(sanitizeNextPath("/a/../login?next=/")).toBe("/");
+    expect(sanitizeNextPath("/./suppliers")).toBe("/suppliers");
     expect(sanitizeNextPath(null)).toBe("/");
+  });
+
+  it("enforces explicit origin allowlist in production with non-loopback app URL", () => {
+    const prodEnv = {
+      NODE_ENV: "production",
+      NEXT_PUBLIC_APP_URL: "https://meridian.example.com",
+    } as unknown as NodeJS.ProcessEnv;
+
+    const spoofed = new Request("http://127.0.0.1:3000/api/ask", {
+      method: "POST",
+      headers: {
+        host: "evil.attacker.test",
+        "x-forwarded-host": "evil.attacker.test",
+        "x-forwarded-proto": "https",
+        origin: "https://evil.attacker.test",
+      },
+    });
+    expect(verifySameOrigin(spoofed, prodEnv)).toEqual({ ok: false, reason: "origin_mismatch" });
+
+    const valid = new Request("http://127.0.0.1:3000/api/ask", {
+      method: "POST",
+      headers: {
+        host: "127.0.0.1:3000",
+        origin: "https://meridian.example.com",
+      },
+    });
+    expect(verifySameOrigin(valid, prodEnv)).toEqual({ ok: true, reason: null });
+  });
+});
+
+describe("bounded JSON reader & rate-limit policy alignment", () => {
+  it("cancels and rejects lengthless streaming bodies that exceed maxBytes", async () => {
+    let pulled = 0;
+    let cancelled = false;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulled++;
+        controller.enqueue(new Uint8Array(64).fill(97)); // 'a'
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const req = new Request("http://localhost:3000/api/auth/login", {
+      method: "POST",
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+
+    const res = await readBoundedJsonBody(req, 128);
+    expect(res).toEqual({ ok: false, reason: "too_large" });
+    expect(cancelled).toBe(true);
+    expect(pulled).toBeLessThanOrEqual(4);
+  });
+
+  it("aligns login account and IP failure policies with SPEC.md (5 per 15m)", () => {
+    expect(RATE_LIMIT_POLICIES.loginFailureAccount).toEqual({ maxHits: 5, windowSeconds: 900 });
+    expect(RATE_LIMIT_POLICIES.loginFailureIp).toEqual({ maxHits: 5, windowSeconds: 900 });
+    expect(RATE_LIMIT_POLICIES.askPerUser).toEqual({ maxHits: 10, windowSeconds: 60 });
   });
 });
 

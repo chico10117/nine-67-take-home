@@ -17,28 +17,36 @@ export async function readOpenPoLines(
   asOfDate: string,
   productIds: readonly string[] | null = null,
 ) {
+  // Reconstruct point-in-time open PO lines strictly from orders placed and receipts posted
+  // before `asOfDate` so lines completed on/after `asOfDate` remain intact during replay.
   const rows = await sql<OpenLineRow[]>`
-    SELECT l.product_id, l.supplier_id, jsonb_build_object(
-      'poNumber', l.po_number, 'lineNumber', l.line_number,
-      'supplierCode', l.supplier_code, 'supplierName', l.supplier_name,
-      'sku', l.sku, 'orderDate', l.order_date,
+    SELECT l.product_id, o.supplier_id, jsonb_build_object(
+      'poNumber', o.po_number, 'lineNumber', l.line_number,
+      'supplierCode', s.supplier_code, 'supplierName', s.name,
+      'sku', p.sku, 'orderDate', o.order_date,
       'originalPromiseDate', l.original_promise_date, 'confirmedEtaDate', l.confirmed_eta_date,
-      'orderedUnits', l.ordered_units, 'receivedUnits', l.received_units - r.future_units,
-      'remainingUnits', l.remaining_units + r.future_units, 'unitCostCents', l.unit_cost_cents,
+      'orderedUnits', l.ordered_units, 'receivedUnits', r.received_before,
+      'remainingUnits', l.ordered_units - r.received_before, 'unitCostCents', l.unit_cost_cents,
       'isCancellable', l.is_cancellable, 'receipts', r.receipts
     ) AS open_line
-    FROM v_open_po_lines l
+    FROM purchase_order_lines l
+    JOIN purchase_orders o ON (o.tenant_id, o.id) = (l.tenant_id, l.purchase_order_id)
+    JOIN suppliers s ON (s.tenant_id, s.id) = (o.tenant_id, o.supplier_id)
+    JOIN products p ON (p.tenant_id, p.id) = (l.tenant_id, l.product_id)
     LEFT JOIN LATERAL (
       SELECT COALESCE(jsonb_agg(jsonb_build_object(
         'receiptId', id, 'receiptDate', receipt_date, 'receivedUnits', received_units
-      ) ORDER BY receipt_date, id) FILTER (WHERE receipt_date < ${asOfDate}::date), '[]') AS receipts,
-      COALESCE(sum(received_units) FILTER (WHERE receipt_date >= ${asOfDate}::date), 0) AS future_units
+      ) ORDER BY receipt_date, id), '[]') AS receipts,
+      COALESCE(sum(received_units), 0)::int AS received_before
       FROM po_receipts
-      WHERE tenant_id = l.tenant_id AND po_line_id = l.po_line_id
+      WHERE tenant_id = l.tenant_id AND po_line_id = l.id AND receipt_date < ${asOfDate}::date
     ) r ON true
-    WHERE l.tenant_id = ${tenantId} AND l.order_date < ${asOfDate}::date
+    WHERE l.tenant_id = ${tenantId}
+      AND l.status <> 'cancelled'
+      AND o.order_date < ${asOfDate}::date
+      AND r.received_before < l.ordered_units
       AND (${productIds}::uuid[] IS NULL OR l.product_id = ANY(${productIds}::uuid[]))
-    ORDER BY l.original_promise_date, l.po_number, l.line_number
+    ORDER BY l.original_promise_date, o.po_number, l.line_number
   `;
 
   const baseSchema = OpenPoLineDtoSchema.omit({

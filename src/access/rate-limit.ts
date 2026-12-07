@@ -9,8 +9,8 @@ export interface RateLimitPolicy {
 export const RATE_LIMIT_POLICIES = {
   /** 5 failed login attempts per account per 15 minutes (`SPEC.md` §7). */
   loginFailureAccount: { maxHits: 5, windowSeconds: 15 * 60 },
-  /** 15 failed login attempts per IP per 15 minutes (guards against distributed stuffing). */
-  loginFailureIp: { maxHits: 15, windowSeconds: 15 * 60 },
+  /** 5 failed login attempts per IP per 15 minutes (`SPEC.md` §7). */
+  loginFailureIp: { maxHits: 5, windowSeconds: 15 * 60 },
   /** 10 "Ask the Data" requests per user per minute (`SPEC.md` §7). */
   askPerUser: { maxHits: 10, windowSeconds: 60 },
 } as const satisfies Record<string, RateLimitPolicy>;
@@ -91,7 +91,7 @@ export async function consumeRateLimit(
       hit_count = CASE
         WHEN public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
         THEN 1
-        ELSE public.rate_buckets.hit_count + 1
+        ELSE LEAST(public.rate_buckets.hit_count + 1, ${policy.maxHits + 1})
       END,
       window_start = CASE
         WHEN public.rate_buckets.window_start + make_interval(secs => ${policy.windowSeconds}) <= now()
@@ -119,6 +119,21 @@ export async function consumeRateLimit(
     remaining: Math.max(0, policy.maxHits - hitCount),
     retryAfterSeconds: allowed ? 0 : retryAfterSeconds,
   };
+}
+
+/**
+ * Releases one reserved slot (e.g. after a successful login on a shared IP bucket,
+ * or when a companion bucket rejected the request) without erasing prior failures.
+ */
+export async function releaseRateLimitHit(
+  bucketKey: string,
+  sql: Sql = getAccessSql(),
+): Promise<void> {
+  await sql`
+    UPDATE public.rate_buckets
+    SET hit_count = GREATEST(0, hit_count - 1), updated_at = now()
+    WHERE bucket_key = ${bucketKey}
+  `;
 }
 
 /**

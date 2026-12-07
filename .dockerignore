@@ -4,6 +4,7 @@ node_modules
 .next
 out
 prompts
+tmp
 coverage
 playwright-report
 test-results

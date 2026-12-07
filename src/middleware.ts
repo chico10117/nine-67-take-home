@@ -45,18 +45,19 @@ export async function middleware(request: NextRequest) {
     );
   }
 
-  const loginUrl = request.nextUrl.clone();
-  loginUrl.pathname = "/login";
   const safeNext = sanitizeNextPath(`${pathname}${search}`);
-  if (safeNext !== "/") {
-    loginUrl.searchParams.set("next", safeNext);
-  } else {
-    loginUrl.search = "";
-  }
+  const location =
+    safeNext !== "/" ? `/login?next=${encodeURIComponent(safeNext)}` : "/login";
 
-  const response = NextResponse.redirect(loginUrl);
-  response.headers.set("Cache-Control", "private, no-store, max-age=0");
-  return response;
+  return new NextResponse(null, {
+    status: 307,
+    headers: {
+      Location: location,
+      "Cache-Control": "private, no-store, max-age=0",
+      Pragma: "no-cache",
+      Vary: "Cookie",
+    },
+  });
 }
 
 export const config = {

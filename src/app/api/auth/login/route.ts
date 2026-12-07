@@ -1,7 +1,6 @@
 import { LoginRequestSchema, type SessionUserDto } from "@/contracts";
 import {
   buildSessionCookie,
-  checkRateLimit,
   consumeRateLimit,
   createRequestId,
   extractClientIp,
@@ -11,6 +10,7 @@ import {
   jsonOk,
   RATE_LIMIT_POLICIES,
   readBoundedJsonBody,
+  releaseRateLimitHit,
   resetRateLimit,
   signSessionToken,
   verifyDummyPassword,
@@ -77,17 +77,11 @@ export async function POST(request: Request) {
   try {
     const sql = getAccessSql();
 
-    const [acctLimit, ipLimit] = await Promise.all([
-      checkRateLimit(accountBucket, RATE_LIMIT_POLICIES.loginFailureAccount, sql),
-      checkRateLimit(ipBucket, RATE_LIMIT_POLICIES.loginFailureIp, sql),
-    ]);
-
-    if (!acctLimit.allowed || !ipLimit.allowed) {
-      const retryAfterSeconds = Math.max(
-        acctLimit.retryAfterSeconds,
-        ipLimit.retryAfterSeconds,
-        1,
-      );
+    // Atomically reserve capacity in deterministic order (IP -> account) BEFORE running scrypt
+    // so concurrent bursts cannot bypass either limit or deadlock/split the final slot.
+    const ipLimit = await consumeRateLimit(ipBucket, RATE_LIMIT_POLICIES.loginFailureIp, sql);
+    if (!ipLimit.allowed) {
+      const retryAfterSeconds = Math.max(ipLimit.retryAfterSeconds, 1);
       await writeAuditEvent(
         {
           requestId,
@@ -95,10 +89,36 @@ export async function POST(request: Request) {
           outcome: "rate_limited",
           httpStatus: 429,
           latencyMs: Date.now() - startedAt,
-          meta: {
-            route: "/api/auth/login",
-            bucket: !acctLimit.allowed ? "account" : "ip",
-          },
+          meta: { route: "/api/auth/login", bucket: "ip" },
+        },
+        sql,
+      );
+      return jsonError(
+        429,
+        "RATE_LIMITED",
+        "Too many failed sign-in attempts. Please wait and try again.",
+        requestId,
+        { retryAfterSeconds },
+      );
+    }
+
+    const acctLimit = await consumeRateLimit(
+      accountBucket,
+      RATE_LIMIT_POLICIES.loginFailureAccount,
+      sql,
+    );
+    if (!acctLimit.allowed) {
+      // Refund the IP slot since the account bucket itself rejected this request.
+      await releaseRateLimitHit(ipBucket, sql);
+      const retryAfterSeconds = Math.max(acctLimit.retryAfterSeconds, 1);
+      await writeAuditEvent(
+        {
+          requestId,
+          eventType: "auth.login.rate_limited",
+          outcome: "rate_limited",
+          httpStatus: 429,
+          latencyMs: Date.now() - startedAt,
+          meta: { route: "/api/auth/login", bucket: "account" },
         },
         sql,
       );
@@ -137,10 +157,7 @@ export async function POST(request: Request) {
     }
 
     if (!user || !user.is_active || !passwordValid) {
-      await Promise.all([
-        consumeRateLimit(accountBucket, RATE_LIMIT_POLICIES.loginFailureAccount, sql),
-        consumeRateLimit(ipBucket, RATE_LIMIT_POLICIES.loginFailureIp, sql),
-      ]);
+      // Failure capacity was already atomically reserved prior to password verification.
       await writeAuditEvent(
         {
           requestId,
@@ -167,7 +184,10 @@ export async function POST(request: Request) {
       ver: user.session_version,
     });
 
-    await resetRateLimit(accountBucket, sql);
+    await Promise.all([
+      resetRateLimit(accountBucket, sql),
+      releaseRateLimitHit(ipBucket, sql),
+    ]);
 
     await writeAuditEvent(
       {

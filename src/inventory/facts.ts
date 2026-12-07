@@ -2,9 +2,74 @@ import { type Sql } from "postgres";
 import { z } from "zod";
 import { getRuntimeSql } from "@db/client";
 import {
-  CategoryCodeSchema, DEFAULT_AS_OF_DATE, HISTORY_DAYS, PriceTierSchema, SkuCodeSchema,
-  SupplierCodeSchema, type ProductPlanningFacts, type SalesDayFact, type SupplierSourceFact,
+  CategoryCodeSchema, DEFAULT_AS_OF_DATE, HISTORY_DAYS, IsoDateSchema, PriceTierSchema,
+  SkuCodeSchema, SupplierCodeSchema, type ProductPlanningFacts, type SalesDayFact,
+  type SupplierSourceFact,
 } from "@/contracts";
+
+export class MissingOpeningInventoryError extends Error {
+  readonly sku: string;
+  constructor(sku: string, asOfDate: string) {
+    super(`Missing prior-day opening inventory record for ${sku} before ${asOfDate}.`);
+    this.name = "MissingOpeningInventoryError";
+    this.sku = sku;
+  }
+}
+
+const nonNegSafeInt = z.number().int().min(0).refine(Number.isSafeInteger, "Unsafe integer");
+const posSafeInt = z.number().int().min(1).refine(Number.isSafeInteger, "Unsafe integer");
+
+const productRowSchema = z.object({
+  id: z.string().uuid(),
+  sku: SkuCodeSchema,
+  name: z.string().min(1),
+  description: z.string(),
+  category: CategoryCodeSchema,
+  standard_cost_cents: posSafeInt,
+  on_hand_units: nonNegSafeInt.nullable(),
+  reserved_units: nonNegSafeInt,
+  is_pinned_scenario: z.boolean(),
+  default_retail_net_price_cents: nonNegSafeInt,
+  default_retail_variable_cost_cents: nonNegSafeInt,
+  default_dtc_net_price_cents: nonNegSafeInt,
+  default_dtc_variable_cost_cents: nonNegSafeInt,
+}).strict();
+
+const saleRowSchema = z.object({
+  product_id: z.string().uuid(),
+  date: IsoDateSchema,
+  retail_requested: nonNegSafeInt,
+  retail_shipped: nonNegSafeInt,
+  retail_revenue: nonNegSafeInt,
+  retail_variable: nonNegSafeInt,
+  dtc_requested: nonNegSafeInt,
+  dtc_shipped: nonNegSafeInt,
+  dtc_revenue: nonNegSafeInt,
+  dtc_variable: nonNegSafeInt,
+}).strict();
+
+const sourceRowSchema = z.object({
+  product_id: z.string().uuid(),
+  supplier_id: z.string().uuid(),
+  supplier_code: SupplierCodeSchema,
+  supplier_name: z.string().min(1),
+  is_primary: z.boolean(),
+  quoted_standard_lead_days: posSafeInt,
+  standard_freight_cents: nonNegSafeInt,
+  expedite_available: z.boolean(),
+  quoted_expedite_lead_days: posSafeInt.nullable(),
+  expedite_freight_cents: nonNegSafeInt.nullable(),
+  expedite_unit_surcharge_cents: nonNegSafeInt,
+  moq_units: posSafeInt,
+  pack_size_units: posSafeInt,
+  price_tiers: z.array(PriceTierSchema).min(1),
+}).strict();
+
+const completedLeadRowSchema = z.object({
+  product_id: z.string().uuid(),
+  supplier_id: z.string().uuid(),
+  lead_days: z.array(nonNegSafeInt),
+}).strict();
 import { weekdayUtc } from "@/planning";
 import { readOpenPoLines, readSupplierHistory, type InventorySql } from "./purchase-orders";
 
@@ -15,7 +80,7 @@ interface ProductRow {
   description: string;
   category: string;
   standard_cost_cents: number;
-  on_hand_units: number;
+  on_hand_units: number | null;
   reserved_units: number;
   is_pinned_scenario: boolean;
   default_retail_net_price_cents: number;
@@ -72,9 +137,9 @@ export async function readProductFacts(
   filter: ProductFactFilter = {},
 ): Promise<LoadedProductFacts[]> {
   const { sku = null, supplierCode = null, productId = null } = filter;
-  const products = await sql<ProductRow[]>`
+  const rawProducts = await sql<ProductRow[]>`
     SELECT p.id, p.sku, p.name, p.description, p.category, p.standard_cost_cents,
-      COALESCE(i.closing_units, 0) AS on_hand_units, p.reserved_units, p.is_pinned_scenario,
+      i.closing_units AS on_hand_units, p.reserved_units, p.is_pinned_scenario,
       p.default_retail_net_price_cents, p.default_retail_variable_cost_cents,
       p.default_dtc_net_price_cents, p.default_dtc_variable_cost_cents
     FROM products p
@@ -84,16 +149,28 @@ export async function readProductFacts(
       AND (${productId}::uuid IS NULL OR p.id = ${productId})
       AND (${sku}::text IS NULL OR upper(p.sku) = ${sku})
       AND (${supplierCode}::text IS NULL OR EXISTS (
-        SELECT 1 FROM v_open_po_lines l
-        WHERE l.tenant_id = p.tenant_id AND l.product_id = p.id
-          AND upper(l.supplier_code) = ${supplierCode} AND l.order_date < ${asOfDate}::date
+        SELECT 1
+        FROM purchase_order_lines l
+        JOIN purchase_orders o ON (o.tenant_id, o.id) = (l.tenant_id, l.purchase_order_id)
+        JOIN suppliers s ON (s.tenant_id, s.id) = (o.tenant_id, o.supplier_id)
+        WHERE l.tenant_id = p.tenant_id
+          AND l.product_id = p.id
+          AND l.status <> 'cancelled'
+          AND upper(s.supplier_code) = ${supplierCode}
+          AND o.order_date < ${asOfDate}::date
+          AND COALESCE((
+            SELECT sum(r.received_units)
+            FROM po_receipts r
+            WHERE r.tenant_id = l.tenant_id AND r.po_line_id = l.id AND r.receipt_date < ${asOfDate}::date
+          ), 0) < l.ordered_units
       ))
     ORDER BY p.sku
   `;
+  const products = z.array(productRowSchema).parse(rawProducts);
   if (!products.length) return [];
 
   const ids = products.map(({ id }) => id);
-  const [sales, sources, openLines, history, completed] = await Promise.all([
+  const [rawSales, rawSources, openLines, history, rawCompleted] = await Promise.all([
     sql<SaleRow[]>`
       SELECT product_id, sale_date::text AS date,
         COALESCE(max(requested_units) FILTER (WHERE channel = 'retail'), 0) AS retail_requested,
@@ -132,19 +209,25 @@ export async function readProductFacts(
       GROUP BY l.product_id, o.supplier_id
     `,
   ]);
+  const sales = z.array(saleRowSchema).parse(rawSales);
+  const sources = z.array(sourceRowSchema).parse(rawSources);
+  const completed = z.array(completedLeadRowSchema).parse(rawCompleted);
   const skuLeadTimes = new Map(completed.map((row) => [`${row.product_id}:${row.supplier_id}`, row.lead_days]));
   const salesByProduct = Map.groupBy(sales, (row) => row.product_id);
   const linesByProduct = Map.groupBy(openLines, (row) => row.productId);
   const sourcesByProduct = Map.groupBy(sources, (row) => row.product_id);
-  const priceTiersSchema = z.array(PriceTierSchema).min(1);
 
-  return products.map((p) => ({
+  return products.map((p) => {
+    if (p.on_hand_units === null) {
+      throw new MissingOpeningInventoryError(p.sku, asOfDate);
+    }
+    return {
     productId: p.id,
     facts: {
-      sku: SkuCodeSchema.parse(p.sku),
+      sku: p.sku,
       name: p.name,
       description: p.description,
-      category: CategoryCodeSchema.parse(p.category),
+      category: p.category,
       standardCostCents: p.standard_cost_cents,
       onHandUnits: p.on_hand_units,
       reservedUnits: p.reserved_units,
@@ -169,7 +252,7 @@ export async function readProductFacts(
       sources: (sourcesByProduct.get(p.id) ?? []).map((s): SupplierSourceFact => {
         const supplier = history.get(s.supplier_id);
         return {
-          supplierCode: SupplierCodeSchema.parse(s.supplier_code),
+          supplierCode: s.supplier_code,
           supplierName: s.supplier_name,
           isPrimary: s.is_primary,
           quotedStandardLeadDays: s.quoted_standard_lead_days,
@@ -180,7 +263,7 @@ export async function readProductFacts(
           expediteUnitSurchargeCents: s.expedite_unit_surcharge_cents,
           moqUnits: s.moq_units,
           packSizeUnits: s.pack_size_units,
-          priceTiers: priceTiersSchema.parse(s.price_tiers),
+          priceTiers: s.price_tiers,
           skuCompletedLeadDays: skuLeadTimes.get(`${p.id}:${s.supplier_id}`) ?? [],
           supplierCompletedLeadDays: supplier?.completed_lead_days ?? [],
           supplierOtdNumerator: supplier?.otd_numerator ?? 0,
@@ -189,7 +272,8 @@ export async function readProductFacts(
         };
       }),
     },
-  }));
+  };
+  });
 }
 
 export function loadAllProductFacts(

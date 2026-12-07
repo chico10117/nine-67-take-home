@@ -37,6 +37,7 @@ export {
   checkRateLimit,
   consumeRateLimit,
   RATE_LIMIT_POLICIES,
+  releaseRateLimitHit,
   resetRateLimit,
   type RateLimitPolicy,
   type RateLimitResult,

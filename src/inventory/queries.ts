@@ -223,11 +223,19 @@ export async function getSuppliersSummary(
     suppliers.sort((a, b) => b.overdueExposure30dCents - a.overdueExposure30dCents
       || b.overduePoLinesCount - a.overduePoLinesCount
       || a.supplierCode.localeCompare(b.supplierCode));
+    const distinctOverdueProductIds = new Set(
+      openLines.filter(({ line }) => line.isLate).map(({ productId }) => productId),
+    );
+    const totalOverdueExposure30dCents = [...distinctOverdueProductIds].reduce(
+      (sum, id) => sum + (exposureByProduct.get(id) ?? 0),
+      0,
+    );
     return SuppliersResponseDtoSchema.parse({
       ...snapshot,
       totalSuppliers: suppliers.length,
       suppliersWithOverdue: suppliers.filter((supplier) => supplier.overduePoLinesCount > 0).length,
       totalOverdueLines: suppliers.reduce((sum, supplier) => sum + supplier.overduePoLinesCount, 0),
+      totalOverdueExposure30dCents,
       suppliers,
     });
   });

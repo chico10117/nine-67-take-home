@@ -16,15 +16,40 @@ function normalizeOrigin(raw: string): string | null {
   }
 }
 
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname;
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
 function collectAllowedOrigins(request: Request, env: NodeJS.ProcessEnv = process.env): Set<string> {
   const allowed = new Set<string>();
 
   const configuredAppUrl = env.NEXT_PUBLIC_APP_URL?.trim();
-  if (configuredAppUrl) {
-    const normalized = normalizeOrigin(configuredAppUrl);
-    if (normalized) {
-      allowed.add(normalized);
-    }
+  const normalizedAppOrigin = configuredAppUrl ? normalizeOrigin(configuredAppUrl) : null;
+  if (normalizedAppOrigin) {
+    allowed.add(normalizedAppOrigin);
+  }
+
+  const extraOrigins = env.ALLOWED_ORIGINS?.split(",") ?? [];
+  for (const raw of extraOrigins) {
+    const normalized = normalizeOrigin(raw.trim());
+    if (normalized) allowed.add(normalized);
+  }
+
+  const vercelUrl = env.VERCEL_URL?.trim();
+  if (vercelUrl && !/[\s/\\@]/.test(vercelUrl)) {
+    const normalized = normalizeOrigin(`https://${vercelUrl}`);
+    if (normalized) allowed.add(normalized);
+  }
+
+  // In production with a non-loopback public app URL, rely strictly on the explicit origin
+  // allowlist instead of trusting mutable Host / X-Forwarded-Host headers.
+  if (env.NODE_ENV === "production" && normalizedAppOrigin && !isLoopbackOrigin(normalizedAppOrigin)) {
+    return allowed;
   }
 
   const requestUrlOrigin = normalizeOrigin(request.url);
@@ -110,7 +135,18 @@ export function sanitizeNextPath(raw: string | null | undefined): string {
     if (check.origin !== "http://localhost") {
       return "/";
     }
-    return `${check.pathname}${check.search}`;
+    const serialized = `${check.pathname}${check.search}`;
+    // Re-validate the FINAL serialized destination after dot-segment normalization (e.g. `/a/..//evil.test`).
+    if (
+      !serialized.startsWith("/") ||
+      serialized.startsWith("//") ||
+      serialized.startsWith("/\\") ||
+      /[\r\n\0]/.test(serialized) ||
+      serialized.startsWith("/login")
+    ) {
+      return "/";
+    }
+    return serialized;
   } catch {
     return "/";
   }
