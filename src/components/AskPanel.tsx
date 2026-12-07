@@ -8,10 +8,13 @@ import {
   ChevronRight,
   CornerDownLeft,
   Database,
+  History,
   Loader2,
+  MessageSquare,
   RotateCcw,
   Sparkles,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 import {
@@ -27,7 +30,14 @@ import {
   type AskRow,
   type AskToolTrace,
 } from "@/contracts";
-import { clearAskThread, loadAskThread, saveAskThread } from "@/lib/ask-storage";
+import {
+  clearAskHistory,
+  createConversationId,
+  loadAskHistory,
+  makeConversationTitle,
+  saveAskHistory,
+  type StoredAskConversation,
+} from "@/lib/ask-storage";
 import { askData, askDataStream, describeError, isApiError } from "@/lib/data-source";
 import { ACTION_LABELS, formatCurrencyCents, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
 import { AskMarkdown } from "./AskMarkdown";
@@ -96,13 +106,27 @@ function isAbortError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "name" in error && error.name === "AbortError";
 }
 
+function formatRelativeTime(epochMs: number): string {
+  const diff = Math.max(0, Date.now() - epochMs);
+  if (diff < 60_000) return "just now";
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric" }).format(new Date(epochMs));
+}
+
 export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sku: string) => void }) {
   const [question, setQuestion] = useState("");
+  const [conversations, setConversations] = useState<StoredAskConversation[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [expandedStepsByTurn, setExpandedStepsByTurn] = useState<Record<number, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
+  const historyMenuRef = useRef<HTMLDivElement>(null);
   const threadScrollRef = useRef<HTMLDivElement>(null);
   const threadContentRef = useRef<HTMLDivElement>(null);
   const composerBarRef = useRef<HTMLDivElement>(null);
@@ -165,26 +189,50 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     lastScrollTopRef.current = el.scrollTop;
   }
 
-  // Restore tab-scoped thread after navigating across /suppliers or /skus/[sku] (zero server persistence).
+  // Restore browser-local conversation history scoped to userId (cleared on sign-out, zero server storage).
   useEffect(() => {
-    const saved = loadAskThread(userId);
-    if (saved.length > 0) {
-      requestSeqRef.current = Math.max(requestSeqRef.current, ...saved.map((t) => t.id));
-      pinnedToBottomRef.current = true;
-      followViewportRef.current = false;
-      settlingTurnRef.current = true;
-      setTurns(saved.map((t) => ({ id: t.id, status: "done", question: t.question, response: t.response })));
+    const saved = loadAskHistory(userId);
+    const maxTurnId = saved.conversations.reduce(
+      (max, conv) => conv.turns.reduce((m, t) => (t.id > m ? t.id : m), max),
+      0,
+    );
+    if (maxTurnId > requestSeqRef.current) requestSeqRef.current = maxTurnId;
+    setConversations([...saved.conversations]);
+    setActiveConversationId(saved.activeId);
+    if (saved.activeId) {
+      const active = saved.conversations.find((c) => c.id === saved.activeId);
+      if (active) {
+        pinnedToBottomRef.current = true;
+        followViewportRef.current = false;
+        settlingTurnRef.current = true;
+        setTurns(active.turns.map((t) => ({ id: t.id, status: "done", question: t.question, response: t.response })));
+      }
     }
     setHydrated(true);
   }, [userId]);
 
   useEffect(() => {
     if (!hydrated) return;
-    const completed = turns
-      .filter((t): t is Extract<Turn, { status: "done" }> => t.status === "done")
-      .map((t) => ({ id: t.id, question: t.question, response: t.response }));
-    saveAskThread(userId, completed);
-  }, [hydrated, userId, turns]);
+    saveAskHistory(userId, { activeId: activeConversationId, conversations });
+  }, [hydrated, userId, activeConversationId, conversations]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (historyMenuRef.current && !historyMenuRef.current.contains(e.target as Node)) {
+        setHistoryOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setHistoryOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [historyOpen]);
 
   const isBusy = turns.some((turn) => turn.status === "streaming");
   const hasThread = turns.length > 0;
@@ -271,11 +319,14 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     abortRef.current = controller;
 
     const seq = ++requestSeqRef.current;
+    const convId = activeConversationId ?? createConversationId();
+    if (activeConversationId === null) setActiveConversationId(convId);
     const bounded = text.slice(0, ASK_QUESTION_MAX_CHARS);
     const history = buildThreadHistory(turns);
     const usePillFastPath = source === "pill" && history.length === 0;
     const mode: AskMode = usePillFastPath ? "sample_pill" : "auto";
 
+    setHistoryOpen(false);
     pinnedToBottomRef.current = true;
     followViewportRef.current = true;
     setQuestion("");
@@ -332,6 +383,19 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
       setTurns((prev) =>
         prev.map((turn) => (turn.id === seq ? { id: seq, status: "done", question: bounded, response } : turn)),
       );
+      const now = Date.now();
+      setConversations((prev) => {
+        const existing = prev.find((c) => c.id === convId);
+        const priorTurns = existing ? existing.turns.filter((t) => t.id !== seq) : [];
+        const updated: StoredAskConversation = {
+          id: convId,
+          title: existing?.title ?? makeConversationTitle(bounded),
+          createdAt: existing?.createdAt ?? now,
+          updatedAt: now,
+          turns: [...priorTurns, { id: seq, question: bounded, response }].slice(-12),
+        };
+        return [updated, ...prev.filter((c) => c.id !== convId)].slice(0, 20);
+      });
     } catch (err: unknown) {
       if (seq !== requestSeqRef.current || isAbortError(err)) return;
       const message =
@@ -355,7 +419,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     setTurns((prev) => prev.filter((turn) => turn.status !== "streaming"));
   }
 
-  function handleResetThread() {
+  function handleResetThread(focusInput = true) {
     requestSeqRef.current += 1;
     abortRef.current?.abort();
     abortRef.current = null;
@@ -363,11 +427,58 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     followViewportRef.current = false;
     settlingTurnRef.current = false;
     lastScrollTopRef.current = 0;
-    clearAskThread(userId);
+    setActiveConversationId(null);
     setTurns([]);
     setExpandedStepsByTurn({});
+    setHistoryOpen(false);
     setQuestion("");
-    setTimeout(() => inputRef.current?.focus(), 0);
+    if (focusInput) setTimeout(() => inputRef.current?.focus(), 0);
+  }
+
+  function handleSelectConversation(conv: StoredAskConversation) {
+    requestSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    pinnedToBottomRef.current = true;
+    followViewportRef.current = false;
+    settlingTurnRef.current = true;
+    lastScrollTopRef.current = 0;
+    setActiveConversationId(conv.id);
+    setTurns(conv.turns.map((t) => ({ id: t.id, status: "done", question: t.question, response: t.response })));
+    setExpandedStepsByTurn({});
+    setHistoryOpen(false);
+  }
+
+  function handleDeleteConversation(convId: string) {
+    setConversations((prev) => {
+      const next = prev.filter((c) => c.id !== convId);
+      if (next.length === 0) setHistoryOpen(false);
+      return next;
+    });
+    if (convId === activeConversationId) {
+      requestSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setActiveConversationId(null);
+      setTurns([]);
+      setExpandedStepsByTurn({});
+    }
+  }
+
+  function handleClearHistory() {
+    requestSeqRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    pinnedToBottomRef.current = true;
+    followViewportRef.current = false;
+    settlingTurnRef.current = false;
+    lastScrollTopRef.current = 0;
+    clearAskHistory(userId);
+    setConversations([]);
+    setActiveConversationId(null);
+    setTurns([]);
+    setExpandedStepsByTurn({});
+    setHistoryOpen(false);
   }
 
   function onSubmit(e: FormEvent) {
@@ -434,15 +545,113 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
     </div>
   );
 
+  const historyPopover = (align: "left" | "right") =>
+    conversations.length > 0 ? (
+      <div ref={historyMenuRef} className="relative">
+        <button
+          type="button"
+          onClick={() => setHistoryOpen((prev) => !prev)}
+          aria-expanded={historyOpen}
+          aria-haspopup="dialog"
+          aria-label="Conversation history"
+          className={cx(
+            "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] font-medium transition-colors",
+            historyOpen
+              ? "border-brand/40 bg-brand-soft text-brand"
+              : "border-hairline bg-card text-ink-2 hover:border-ink-3/40 hover:text-ink",
+          )}
+        >
+          <History size={12} aria-hidden />
+          <span>History</span>
+          <span className="tabular-nums rounded-full bg-subtle px-1.5 py-px text-[10px] text-ink-3">
+            {conversations.length}
+          </span>
+        </button>
+
+        {historyOpen ? (
+          <div
+            role="dialog"
+            aria-label="Saved conversations"
+            className={cx(
+              "absolute top-full z-30 mt-1.5 w-[340px] max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-hairline bg-card shadow-[0_12px_32px_-8px_rgba(16,24,40,0.16)]",
+              align === "left" ? "right-0 lg:left-0 lg:right-auto" : "right-0",
+            )}
+          >
+            <div className="flex items-center justify-between border-b border-hairline bg-subtle/60 px-3 py-2">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+                Recent chats
+              </span>
+              <button
+                type="button"
+                onClick={handleClearHistory}
+                className="text-[11px] font-medium text-ink-3 transition-colors hover:text-critical"
+              >
+                Clear all
+              </button>
+            </div>
+            <ul className="max-h-[300px] divide-y divide-hairline overflow-y-auto">
+              {conversations.map((conv) => {
+                const isActive = conv.id === activeConversationId && hasThread;
+                return (
+                  <li
+                    key={conv.id}
+                    className={cx(
+                      "group flex items-center gap-1 px-2 py-1.5 transition-colors",
+                      isActive ? "bg-brand-soft/60" : "hover:bg-subtle/60",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleSelectConversation(conv)}
+                      className="flex min-w-0 flex-1 items-start gap-2 rounded-lg px-1.5 py-1 text-left"
+                    >
+                      <MessageSquare
+                        size={12}
+                        aria-hidden
+                        className={cx("mt-0.5 shrink-0", isActive ? "text-brand" : "text-ink-3")}
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span
+                          className={cx(
+                            "block truncate text-[12.5px] font-medium",
+                            isActive ? "text-brand" : "text-ink",
+                          )}
+                        >
+                          {conv.title}
+                        </span>
+                        <span className="tabular-nums mt-0.5 block text-[10.5px] text-ink-3">
+                          {conv.turns.length} {conv.turns.length === 1 ? "turn" : "turns"} ·{" "}
+                          {formatRelativeTime(conv.updatedAt)}
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteConversation(conv.id)}
+                      aria-label={`Delete conversation: ${conv.title}`}
+                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-ink-3 opacity-70 transition-colors hover:bg-critical-soft hover:text-critical sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+                    >
+                      <Trash2 size={12} aria-hidden />
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ) : null}
+      </div>
+    ) : null;
+
   // Idle state: compact horizontal bar with composer on top.
   if (!hasThread) {
     return (
-      <section aria-labelledby="ask-heading" className="overflow-hidden rounded-xl border border-hairline bg-card">
+      <section aria-labelledby="ask-heading" className="rounded-xl border border-hairline bg-card">
         <div className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-start lg:gap-6 lg:px-5">
-          <div className="shrink-0 pt-1 lg:w-[180px]">
+          <div className="flex shrink-0 items-center justify-between gap-2 pt-1 lg:w-[180px] lg:flex-col lg:items-start">
             <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[19px] font-semibold leading-tight text-ink">
               <Sparkles size={14} aria-hidden className="text-brand" /> Ask the Data
             </h2>
+            {historyPopover("left")}
           </div>
           {composer}
         </div>
@@ -452,22 +661,23 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
 
   // Active thread state: answers flow above; composer moves naturally to the bottom.
   return (
-    <section ref={sectionRef} aria-labelledby="ask-heading" className="overflow-hidden rounded-xl border border-hairline bg-card">
-      <div className="flex items-center justify-between gap-2 border-b border-hairline bg-subtle/50 px-4 py-2.5 lg:px-5">
+    <section ref={sectionRef} aria-labelledby="ask-heading" className="rounded-xl border border-hairline bg-card">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-hairline bg-subtle/50 px-4 py-2.5 lg:px-5">
         <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[16px] font-semibold leading-tight text-ink">
           <Sparkles size={13} aria-hidden className="text-brand" /> Ask the Data
         </h2>
         <div className="flex items-center gap-3">
+          {historyPopover("right")}
           <button
             type="button"
-            onClick={handleResetThread}
+            onClick={() => handleResetThread(true)}
             className="inline-flex items-center gap-1 text-[11.5px] font-medium text-brand hover:underline hover:underline-offset-2"
           >
             <RotateCcw size={12} aria-hidden /> New thread
           </button>
           <button
             type="button"
-            onClick={handleResetThread}
+            onClick={() => handleResetThread(false)}
             className="inline-flex items-center gap-1 text-[11.5px] text-ink-3 hover:text-ink"
             aria-label="Dismiss answer"
           >
@@ -534,7 +744,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
         </div>
       </div>
 
-      <div ref={composerBarRef} className="border-t border-hairline bg-card px-4 py-3 lg:px-5">
+      <div ref={composerBarRef} className="rounded-b-xl border-t border-hairline bg-card px-4 py-3 lg:px-5">
         {composer}
       </div>
     </section>

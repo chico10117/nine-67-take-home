@@ -1,8 +1,11 @@
 import { z } from "zod";
 import { AskResponseDtoSchema, type AskResponseDto } from "@/contracts";
 
-const STORAGE_PREFIX = "meridian.ask.thread.v1:";
-const MAX_STORED_TURNS = 8;
+const LEGACY_SESSION_PREFIX = "meridian.ask.thread.v1:";
+const STORAGE_PREFIX = "meridian.ask.history.v2:";
+const MAX_CONVERSATIONS = 20;
+const MAX_TURNS_PER_CONVERSATION = 12;
+const MAX_TITLE_CHARS = 120;
 
 const StoredTurnSchema = z
   .object({
@@ -12,7 +15,22 @@ const StoredTurnSchema = z
   })
   .strict();
 
-const StoredThreadSchema = z.array(StoredTurnSchema).max(MAX_STORED_TURNS);
+const StoredConversationSchema = z
+  .object({
+    id: z.string().min(1).max(80),
+    title: z.string().min(1).max(MAX_TITLE_CHARS),
+    createdAt: z.number().int().nonnegative(),
+    updatedAt: z.number().int().nonnegative(),
+    turns: z.array(StoredTurnSchema).min(1).max(MAX_TURNS_PER_CONVERSATION),
+  })
+  .strict();
+
+const StoredHistorySchema = z
+  .object({
+    activeId: z.string().min(1).max(80).nullable(),
+    conversations: z.array(StoredConversationSchema).max(MAX_CONVERSATIONS),
+  })
+  .strict();
 
 export interface StoredAskTurn {
   readonly id: number;
@@ -20,59 +38,152 @@ export interface StoredAskTurn {
   readonly response: AskResponseDto;
 }
 
+export interface StoredAskConversation {
+  readonly id: string;
+  readonly title: string;
+  readonly createdAt: number;
+  readonly updatedAt: number;
+  readonly turns: readonly StoredAskTurn[];
+}
+
+export interface StoredAskHistory {
+  readonly activeId: string | null;
+  readonly conversations: readonly StoredAskConversation[];
+}
+
+const EMPTY_HISTORY: StoredAskHistory = { activeId: null, conversations: [] };
+
 function keyFor(userId: string): string {
   return `${STORAGE_PREFIX}${userId}`;
 }
 
-export function loadAskThread(userId: string): StoredAskTurn[] {
-  if (typeof window === "undefined" || !userId) return [];
+export function createConversationId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `conv-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function makeConversationTitle(question: string): string {
+  const clean = question.replace(/\s+/g, " ").trim();
+  if (clean.length <= MAX_TITLE_CHARS) return clean || "Untitled question";
+  return `${clean.slice(0, MAX_TITLE_CHARS - 1).trimEnd()}…`;
+}
+
+function normalizeConversations(conversations: readonly StoredAskConversation[]): StoredAskConversation[] {
+  return conversations
+    .filter((c) => c.turns.length > 0)
+    .map((c) => ({
+      id: c.id,
+      title: makeConversationTitle(c.title || c.turns[0]?.question || "Untitled question"),
+      createdAt: Math.max(0, Math.trunc(c.createdAt)),
+      updatedAt: Math.max(0, Math.trunc(c.updatedAt)),
+      turns: c.turns.slice(-MAX_TURNS_PER_CONVERSATION),
+    }))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, MAX_CONVERSATIONS);
+}
+
+/** Loads ChatGPT-style browser-local conversation history scoped to `userId` (migrating any legacy tab thread). */
+export function loadAskHistory(userId: string): StoredAskHistory {
+  if (typeof window === "undefined" || !userId) return EMPTY_HISTORY;
   try {
-    const raw = window.sessionStorage.getItem(keyFor(userId));
-    if (!raw) return [];
-    const parsed = StoredThreadSchema.safeParse(JSON.parse(raw) as unknown);
-    if (!parsed.success) {
-      window.sessionStorage.removeItem(keyFor(userId));
-      return [];
+    const raw = window.localStorage.getItem(keyFor(userId));
+    if (raw) {
+      const parsed = StoredHistorySchema.safeParse(JSON.parse(raw) as unknown);
+      if (parsed.success) {
+        const conversations = normalizeConversations(parsed.data.conversations);
+        const activeId =
+          parsed.data.activeId && conversations.some((c) => c.id === parsed.data.activeId)
+            ? parsed.data.activeId
+            : null;
+        return { activeId, conversations };
+      }
+      window.localStorage.removeItem(keyFor(userId));
     }
-    return parsed.data;
+
+    // One-time best-effort migration from legacy v1 sessionStorage single-thread key.
+    const legacyKey = `${LEGACY_SESSION_PREFIX}${userId}`;
+    const legacyRaw = window.sessionStorage.getItem(legacyKey);
+    if (legacyRaw) {
+      window.sessionStorage.removeItem(legacyKey);
+      const legacyParsed = z.array(StoredTurnSchema).min(1).max(MAX_TURNS_PER_CONVERSATION).safeParse(
+        JSON.parse(legacyRaw) as unknown,
+      );
+      if (legacyParsed.success) {
+        const now = Date.now();
+        const conv: StoredAskConversation = {
+          id: createConversationId(),
+          title: makeConversationTitle(legacyParsed.data[0]?.question ?? "Previous thread"),
+          createdAt: now,
+          updatedAt: now,
+          turns: legacyParsed.data,
+        };
+        const migrated: StoredAskHistory = { activeId: conv.id, conversations: [conv] };
+        saveAskHistory(userId, migrated);
+        return migrated;
+      }
+    }
+
+    return EMPTY_HISTORY;
   } catch {
-    return [];
+    return EMPTY_HISTORY;
   }
 }
 
-export function saveAskThread(userId: string, turns: readonly StoredAskTurn[]): void {
+/** Saves conversation history to localStorage, evicting oldest threads if browser storage quota is exceeded. */
+export function saveAskHistory(userId: string, history: StoredAskHistory): void {
   if (typeof window === "undefined" || !userId) return;
   try {
-    const trimmed = turns.slice(-MAX_STORED_TURNS);
-    if (trimmed.length === 0) {
-      window.sessionStorage.removeItem(keyFor(userId));
+    const conversations = normalizeConversations(history.conversations);
+    if (conversations.length === 0) {
+      window.localStorage.removeItem(keyFor(userId));
       return;
     }
-    window.sessionStorage.setItem(keyFor(userId), JSON.stringify(trimmed));
+
+    for (let count = conversations.length; count >= 1; count -= 1) {
+      const slice = conversations.slice(0, count);
+      const activeId =
+        history.activeId && slice.some((c) => c.id === history.activeId) ? history.activeId : null;
+      try {
+        window.localStorage.setItem(keyFor(userId), JSON.stringify({ activeId, conversations: slice }));
+        return;
+      } catch {
+        // Quota hit — evict oldest conversation and retry.
+      }
+    }
   } catch {
-    // Ignore sessionStorage quota or private-mode errors silently.
+    // Ignore private-mode or storage access errors silently.
   }
 }
 
-export function clearAskThread(userId: string): void {
+export function clearAskHistory(userId: string): void {
   if (typeof window === "undefined" || !userId) return;
   try {
-    window.sessionStorage.removeItem(keyFor(userId));
+    window.localStorage.removeItem(keyFor(userId));
+    window.sessionStorage.removeItem(`${LEGACY_SESSION_PREFIX}${userId}`);
   } catch {
     // Ignore storage access errors.
   }
 }
 
-/** Clears every stored Ask thread in this tab (called on sign-out so switching users never leaks history). */
+/** Clears every stored Ask conversation in this browser (called on sign-out so switching users never leaks history). */
 export function clearAllAskThreads(): void {
   if (typeof window === "undefined") return;
   try {
-    const toRemove: string[] = [];
+    const localToRemove: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith(STORAGE_PREFIX)) localToRemove.push(k);
+    }
+    for (const k of localToRemove) window.localStorage.removeItem(k);
+
+    const sessionToRemove: string[] = [];
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
-      if (k && k.startsWith(STORAGE_PREFIX)) toRemove.push(k);
+      if (k && k.startsWith(LEGACY_SESSION_PREFIX)) sessionToRemove.push(k);
     }
-    for (const k of toRemove) window.sessionStorage.removeItem(k);
+    for (const k of sessionToRemove) window.sessionStorage.removeItem(k);
   } catch {
     // Ignore storage access errors.
   }
