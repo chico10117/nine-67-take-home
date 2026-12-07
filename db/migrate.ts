@@ -47,6 +47,61 @@ async function configureRuntimeRole(tx: TransactionSql): Promise<void> {
   }
 }
 
+const AI_READER_ATTRIBUTES = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT NOREPLICATION";
+
+/**
+ * Creates/configures `meridian_ai_reader` for the grounded assistant's sandboxed SQL tool.
+ * Never a member of `meridian_app`; grants + per-tenant RLS live in `roles.sql`.
+ * Managed Postgres without CREATEROLE degrades gracefully: the AI SQL tool simply stays disabled.
+ */
+async function configureAiReaderRole(tx: TransactionSql): Promise<void> {
+  try {
+    await tx.savepoint(async (sp) => {
+      const [role] = await sp<{ rolname: string }[]>`
+        SELECT rolname FROM pg_roles WHERE rolname = 'meridian_ai_reader'
+      `;
+      await sp.unsafe(
+        role
+          ? `ALTER ROLE meridian_ai_reader ${AI_READER_ATTRIBUTES}`
+          : `CREATE ROLE meridian_ai_reader ${AI_READER_ATTRIBUTES} CONNECTION LIMIT 10`,
+      );
+    });
+  } catch (error) {
+    if (getErrorCode(error) !== "42501") throw error;
+    console.warn("The migration role cannot create/alter meridian_ai_reader. The AI read-only SQL tool stays disabled.");
+    return;
+  }
+
+  // Defense in depth: default every session of this role to read-only with short timeouts.
+  // Kept in its own savepoint so restricted managed roles never roll back CREATE ROLE above.
+  try {
+    await tx.savepoint(async (sp) => {
+      await sp.unsafe("ALTER ROLE meridian_ai_reader SET default_transaction_read_only = on");
+      await sp.unsafe("ALTER ROLE meridian_ai_reader SET statement_timeout = '5s'");
+      await sp.unsafe("ALTER ROLE meridian_ai_reader SET idle_in_transaction_session_timeout = '10s'");
+    });
+  } catch (error) {
+    if (getErrorCode(error) !== "42501") throw error;
+    console.warn("The migration role cannot set session defaults on meridian_ai_reader; transaction guards still enforce read-only + timeouts.");
+  }
+
+  const password = process.env.AI_READONLY_DB_PASSWORD;
+  if (!password) return;
+
+  try {
+    await tx.savepoint(async (sp) => {
+      const [command] = await sp<{ statement: string }[]>`
+        SELECT format('ALTER ROLE meridian_ai_reader PASSWORD %L', ${scramVerifier(password)}::text) AS statement
+      `;
+      if (!command) throw new DbCommandError("Unable to prepare the AI reader role password update.");
+      await sp.unsafe(command.statement);
+    });
+  } catch (error) {
+    if (getErrorCode(error) !== "42501") throw error;
+    console.warn("The migration role cannot update the meridian_ai_reader password. Using its existing credentials.");
+  }
+}
+
 async function migrate(): Promise<void> {
   loadLocalEnv();
   const dir = new URL("./migrations/", import.meta.url);
@@ -75,6 +130,7 @@ async function migrate(): Promise<void> {
     }
 
     await configureRuntimeRole(tx);
+    await configureAiReaderRole(tx);
     await tx.unsafe(grants).simple();
     return appliedHere;
   });

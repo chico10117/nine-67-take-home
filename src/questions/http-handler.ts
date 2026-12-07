@@ -9,119 +9,270 @@ import {
   verifySameOrigin,
   writeAuditEvent,
 } from "@/access";
-import { AskRequestSchema } from "@/contracts/ask";
-import { answerQuestion } from "@/questions/service";
+import {
+  AskRequestSchema,
+  AskStreamEventSchema,
+  type AskRequest,
+  type AskStreamEvent,
+} from "@/contracts/ask";
+import { AskAbortedError, answerQuestion, type AnswerMeta } from "@/questions/service";
 import type { AskDataPort } from "@/questions/types";
 
-const QUESTION_MAX_BYTES = 4_096;
+export const QUESTION_MAX_BYTES = 24_576;
 
 export interface AskHandlerDeps {
-  readonly dataPort: AskDataPort;
+  readonly dataPort: AskDataPort | (() => AskDataPort);
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchFn?: typeof fetch;
 }
 
+type SessionContext = Extract<Awaited<ReturnType<typeof requireSession>>, { ok: true }>["session"];
+
+type PreflightResult =
+  | { ok: true; session: SessionContext; payload: AskRequest }
+  | { ok: false; response: Response };
+
+function resolveDataPort(dataPort: AskHandlerDeps["dataPort"]): AskDataPort {
+  return typeof dataPort === "function" ? dataPort() : dataPort;
+}
+
+function buildAuditMeta(route: string, meta: AnswerMeta): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    route,
+    intent: meta.intent,
+    intentStatus: meta.intentStatus,
+    parserSource: meta.parserSource,
+    matchCount: meta.matchCount,
+    cached: meta.cached,
+  };
+  if (meta.groupBy !== undefined) record.groupBy = meta.groupBy;
+  if (meta.toolCount !== undefined) record.toolCount = meta.toolCount;
+  if (meta.usedSql !== undefined) record.usedSql = meta.usedSql;
+  return record;
+}
+
+async function preflightAskRequest(
+  request: Request,
+  route: string,
+  startedAt: number,
+  requestId: string,
+): Promise<PreflightResult> {
+  const origin = verifySameOrigin(request);
+  if (!origin.ok) {
+    await writeAuditEvent({
+      requestId,
+      eventType: "access.csrf_rejected",
+      outcome: "denied",
+      httpStatus: 403,
+      latencyMs: Date.now() - startedAt,
+      meta: { route, reason: origin.reason },
+    });
+    return {
+      ok: false,
+      response: jsonError(403, "ORIGIN_DENIED", "Cross-origin requests are not permitted.", requestId),
+    };
+  }
+
+  const auth = await requireSession(request, { requestId });
+  if (!auth.ok) return { ok: false, response: auth.response };
+
+  const body = await readBoundedJsonBody(request, QUESTION_MAX_BYTES);
+  if (!body.ok) {
+    if (body.reason === "too_large") {
+      return {
+        ok: false,
+        response: jsonError(413, "PAYLOAD_TOO_LARGE", "Request body is too large.", auth.session.requestId),
+      };
+    }
+    return {
+      ok: false,
+      response: jsonError(400, "INVALID_JSON", "Request body must be valid JSON.", auth.session.requestId),
+    };
+  }
+
+  const parsed = AskRequestSchema.strict().safeParse(body.data);
+  if (!parsed.success) {
+    return {
+      ok: false,
+      response: jsonError(
+        400,
+        "INVALID_REQUEST",
+        "Enter a plain-English question between 2 and 600 characters.",
+        auth.session.requestId,
+      ),
+    };
+  }
+
+  const limit = await consumeRateLimit(
+    `ask:user:${auth.session.userId}`,
+    RATE_LIMIT_POLICIES.askPerUser,
+  );
+  if (!limit.allowed) {
+    const retryAfterSeconds = Math.max(1, limit.retryAfterSeconds);
+    await writeAuditEvent({
+      requestId: auth.session.requestId,
+      tenantId: auth.session.tenantId,
+      userId: auth.session.userId,
+      eventType: "ask.rate_limited",
+      outcome: "rate_limited",
+      httpStatus: 429,
+      latencyMs: Date.now() - startedAt,
+      meta: { route, reason: "ask_per_user" },
+    });
+    return {
+      ok: false,
+      response: jsonError(
+        429,
+        "RATE_LIMITED",
+        "Too many questions. Please wait and try again.",
+        auth.session.requestId,
+        { retryAfterSeconds },
+      ),
+    };
+  }
+
+  return { ok: true, session: auth.session, payload: parsed.data };
+}
+
 /**
  * `POST /api/ask` without importing `src/inventory`.
- * The route module should be the only place that binds `dataPort` to the inventory adapter.
+ * Backward-compatible JSON endpoint; supports optional `history` and `mode`.
  */
 export function createAskPostHandler(deps: AskHandlerDeps): (request: Request) => Promise<Response> {
   return async function POST(request: Request): Promise<Response> {
     const startedAt = Date.now();
     const requestId = createRequestId();
     try {
-      const origin = verifySameOrigin(request);
-      if (!origin.ok) {
-        await writeAuditEvent({
-          requestId,
-          eventType: "access.csrf_rejected",
-          outcome: "denied",
-          httpStatus: 403,
-          latencyMs: Date.now() - startedAt,
-          meta: { route: "/api/ask", reason: origin.reason },
-        });
-        return jsonError(403, "ORIGIN_DENIED", "Cross-origin requests are not permitted.", requestId);
-      }
+      const preflight = await preflightAskRequest(request, "/api/ask", startedAt, requestId);
+      if (!preflight.ok) return preflight.response;
 
-      const auth = await requireSession(request, { requestId });
-      if (!auth.ok) return auth.response;
-
-      const body = await readBoundedJsonBody(request, QUESTION_MAX_BYTES);
-      if (!body.ok) {
-        if (body.reason === "too_large") {
-          return jsonError(413, "PAYLOAD_TOO_LARGE", "Request body is too large.", auth.session.requestId);
-        }
-        return jsonError(400, "INVALID_JSON", "Request body must be valid JSON.", auth.session.requestId);
-      }
-
-      const parsed = AskRequestSchema.strict().safeParse(body.data);
-      if (!parsed.success) {
-        return jsonError(
-          400,
-          "INVALID_REQUEST",
-          "Enter a plain-English question between 3 and 300 characters.",
-          auth.session.requestId,
-        );
-      }
-
-      const limit = await consumeRateLimit(
-        `ask:user:${auth.session.userId}`,
-        RATE_LIMIT_POLICIES.askPerUser,
-      );
-      if (!limit.allowed) {
-        const retryAfterSeconds = Math.max(1, limit.retryAfterSeconds);
-        await writeAuditEvent({
-          requestId: auth.session.requestId,
-          tenantId: auth.session.tenantId,
-          userId: auth.session.userId,
-          eventType: "ask.rate_limited",
-          outcome: "rate_limited",
-          httpStatus: 429,
-          latencyMs: Date.now() - startedAt,
-          meta: { route: "/api/ask", reason: "ask_per_user" },
-        });
-        return jsonError(
-          429,
-          "RATE_LIMITED",
-          "Too many questions. Please wait and try again.",
-          auth.session.requestId,
-          { retryAfterSeconds },
-        );
-      }
-
+      const { session, payload } = preflight;
       const answered = await answerQuestion({
-        tenantId: auth.session.tenantId,
-        requestId: auth.session.requestId,
-        question: parsed.data.question,
-        dataPort: deps.dataPort,
+        tenantId: session.tenantId,
+        requestId: session.requestId,
+        question: payload.question,
+        history: payload.history,
+        mode: payload.mode,
+        dataPort: resolveDataPort(deps.dataPort),
         env: deps.env,
         fetchFn: deps.fetchFn,
+        signal: request.signal,
       });
 
-      const meta: Record<string, unknown> = {
-        route: "/api/ask",
-        intent: answered.meta.intent,
-        intentStatus: answered.meta.intentStatus,
-        parserSource: answered.meta.parserSource,
-        matchCount: answered.meta.matchCount,
-        cached: answered.meta.cached,
-      };
-      if (answered.meta.groupBy !== undefined) meta.groupBy = answered.meta.groupBy;
-
       await writeAuditEvent({
-        requestId: auth.session.requestId,
-        tenantId: auth.session.tenantId,
-        userId: auth.session.userId,
+        requestId: session.requestId,
+        tenantId: session.tenantId,
+        userId: session.userId,
         eventType: "ask.query",
         outcome: "ok",
         httpStatus: 200,
         latencyMs: Date.now() - startedAt,
-        meta,
+        meta: buildAuditMeta("/api/ask", answered.meta),
       });
 
-      return jsonOk(answered.response, 200, auth.session.requestId);
-    } catch {
+      return jsonOk(answered.response, 200, session.requestId);
+    } catch (error: unknown) {
+      if (error instanceof AskAbortedError) {
+        return jsonError(499, "REQUEST_ABORTED", "Request cancelled.", requestId);
+      }
       console.error(`[ask] handler error requestId=${requestId}`);
+      return jsonError(500, "INTERNAL_ERROR", "Unable to answer that question right now.", requestId);
+    }
+  };
+}
+
+/**
+ * `POST /api/ask/stream` (Server-Sent Events) without importing `src/inventory`.
+ * Pre-stream guard failures (401/403/400/413/429) return normal JSON error responses.
+ */
+export function createAskStreamPostHandler(deps: AskHandlerDeps): (request: Request) => Promise<Response> {
+  const encoder = new TextEncoder();
+  return async function POST(request: Request): Promise<Response> {
+    const startedAt = Date.now();
+    const requestId = createRequestId();
+    try {
+      const preflight = await preflightAskRequest(request, "/api/ask/stream", startedAt, requestId);
+      if (!preflight.ok) return preflight.response;
+
+      const { session, payload } = preflight;
+      const stream = new ReadableStream<Uint8Array>({
+        async start(controller) {
+          let closed = false;
+          const send = (event: AskStreamEvent) => {
+            if (closed) return;
+            try {
+              const validated = AskStreamEventSchema.parse(event);
+              controller.enqueue(encoder.encode(`data: ${JSON.stringify(validated)}\n\n`));
+            } catch {
+              closed = true;
+            }
+          };
+          const finish = () => {
+            if (closed) return;
+            closed = true;
+            try {
+              controller.close();
+            } catch {
+              // Ignore double-close on client disconnect.
+            }
+          };
+
+          try {
+            const answered = await answerQuestion({
+              tenantId: session.tenantId,
+              requestId: session.requestId,
+              question: payload.question,
+              history: payload.history,
+              mode: payload.mode,
+              dataPort: resolveDataPort(deps.dataPort),
+              env: deps.env,
+              fetchFn: deps.fetchFn,
+              onEvent: send,
+              signal: request.signal,
+            });
+
+            send({ type: "done", response: answered.response });
+
+            try {
+              await writeAuditEvent({
+                requestId: session.requestId,
+                tenantId: session.tenantId,
+                userId: session.userId,
+                eventType: "ask.query",
+                outcome: "ok",
+                httpStatus: 200,
+                latencyMs: Date.now() - startedAt,
+                meta: buildAuditMeta("/api/ask/stream", answered.meta),
+              });
+            } catch {
+              console.error(`[ask-stream] audit write failed requestId=${session.requestId}`);
+            }
+          } catch (error: unknown) {
+            if (!(error instanceof AskAbortedError)) {
+              console.error(`[ask-stream] handler error requestId=${session.requestId}`);
+              send({
+                type: "error",
+                code: "INTERNAL_ERROR",
+                message: "Unable to answer that question right now.",
+              });
+            }
+          } finally {
+            finish();
+          }
+        },
+      });
+
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "private, no-store, no-cache, must-revalidate",
+          "X-Accel-Buffering": "no",
+          "X-Request-Id": session.requestId,
+        },
+      });
+    } catch {
+      console.error(`[ask-stream] preflight error requestId=${requestId}`);
       return jsonError(500, "INTERNAL_ERROR", "Unable to answer that question right now.", requestId);
     }
   };

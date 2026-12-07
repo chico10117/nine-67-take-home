@@ -127,18 +127,18 @@ Opening available stock `A = max(0, closing_on_hand - reserved_units)`.
 
 ## 5. Grounded "Ask the Data" Contract (`src/contracts/ask.ts`)
 
-- **Parser model:** OpenAI **`gpt-6-luna`** (env `OPENAI_MODEL`, server-side only, `4,000ms` timeout, `max_output_tokens: 220`, input conservatively capped at `≤ 3,600` chars ≈ `≤ 1,200` tokens even at 3 chars/token). Zero raw DB rows sent to the model — only the question string + allowlisted category/supplier/channel metadata.
-- **Fast-path & fallback:** Deterministic local rule parser runs first for canonical phrasings & clickable demo pills (including `"Which products will run out in the next 30 days?"`). On missing `OPENAI_API_KEY`, timeout, HTTP error, or malformed output, local fallback still answers supported queries and shows a clear retry message for unsupported ad-hoc phrasing.
-- **Allowlisted Intents (Discriminated Zod Union — zero SQL from LLM):**
-  1. `stockouts` *(Must)* — optional `days` (`1..90`, default `30`), `category`, `supplierCode`, `channel`, `groupBy` (`sku | category | supplier`), `limit` (`1..50`).
-  2. `excess_cash` *(Must)* — optional `minExcessDollars`, `category`, `supplierCode`, `groupBy` (`sku | category | supplier`), `limit` (`1..50`).
-  3. `supplier_reliability` *(Must)* — optional `supplierCode`, `onlyLate`, `sortBy` (`overdue_exposure | otd_asc | late_lines`), `limit` (`1..15`).
-  4. `channel_performance` *(Must)* — optional `category`, `days` (`28 | 90 | 365`, default `365`).
-  5. `sku_comparison` *(Must)* — `skuQueries` (2–3 SKUs resolved server-side with ambiguity handling).
-  6. `reorder_explanation` *(Must)* — `skuQuery` (1 SKU resolved server-side, returns recommended action + supplier alternatives).
-  7. `delay_sensitivity` *(Should — pure in-memory simulation over `planning.evaluate`)* — `supplierCode` or `skuQuery`, `extraDelayDays` (`1..60`, default `7`). Shifts matching open PO ETAs by `+extraDelayDays` and returns before vs. after deficit days, newly exposed SKUs, extra unmet units, and incremental 30-day contribution exposure.
-- **Ambiguity / out-of-scope:** Unsupported queries return `{ status: "unsupported", message, suggestedQuestions }`. Ambiguous product/supplier strings return `{ status: "clarification_needed", candidates }`.
-- **Rendering:** Deterministic templates produce `headline`, `reasoningSteps[]`, `summaryMetrics[]`, `columns[]`, `rows[]` (with stable `rowId` and SKU/supplier links), and `totalMatchCount` (before pagination).
+- **Hybrid assistant model:** OpenAI **`gpt-6.2-sol`** (env `OPENAI_MODEL`, default `gpt-6.2-sol`) via the server-side `/v1/responses` API with **`reasoning: { effort: "low" }`** (env `OPENAI_REASONING_EFFORT`), **`store: false`** (explicit accumulated `input` array; never `previous_response_id`), `max_output_tokens: 1,200`, max **`5` tool calls/turn**, and `45s` timeout (`export const maxDuration = 60` on API routes). Streams progress (`status`, `tool`, `delta`, `done`, `error`) over SSE (`POST /api/ask/stream`); `POST /api/ask` remains backward-compatible JSON.
+- **Data egress boundary:** Only the sanitized user question (`≤ 600` chars), optional browser-only thread history (last `8` messages, `≤ 1,500` chars each, cleared on reload / `"New thread"` / sign-out), and **scoped non-PII business tool results** (capped at 16 KB/tool) are sent to OpenAI with `store: false`. No `users`, `password_hash`, emails, session cookies, `rate_buckets`, or `audit_logs` are ever exposed to any tool. In enterprise deployments, swap `OPENAI_RESPONSES_URL` to a customer-private Azure OpenAI endpoint.
+- **Hybrid routing & fallback:**
+  - Blatant prompt/SQL injection strings are rejected locally in `0ms` before any external call.
+  - Turn-1 clickable sample pills (`mode: "sample_pill"`, empty `history`) run the deterministic `local_rule` fast-path (`~100ms`, `$0`).
+  - Any manually typed question or follow-up turn (`history.length > 0`) runs the streaming grounded assistant when `OPENAI_API_KEY` is configured.
+  - When `OPENAI_API_KEY` is blank/unset (CI/offline) or the provider errors/times out, the service cleanly falls back to `local_rule` / `local_fallback` (plus a deterministic greeting/intro card for `"who are you?"`).
+- **11 Read-Only Tools (`src/questions/tools.ts`):**
+  - **10 canonical typed tools:** `get_snapshot_overview`, `query_inventory`, `aggregate_inventory`, `get_sku_detail`, `get_suppliers`, `get_channel_performance`, `simulate_sku`, `simulate_delay`, `allocate_reorder_budget` (deterministic cash-constrained allocator), and `explain_policy` (`v1.0-lean-pull` definitions).
+  - **1 sandboxed ad-hoc SQL tool (`run_readonly_sql`, registered only when `AI_READONLY_DATABASE_URL` is configured):** runs against a dedicated PostgreSQL role **`meridian_ai_reader`** (`LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT`, zero membership in `meridian_app`). Static single-`SELECT`/`WITH` validator rejects `;`, comments (`--`, `/* */`), `$`, `E'...'`, `U&`, writes/DDL/locking/`INTO`/`EXPLAIN`, system catalogs, `pg_sleep`, `set_config`, `current_setting`, non-`public` schemas, and auth tables. Executes inside `REPEATABLE READ READ ONLY` with `set_config('app.tenant_id', tenantId, true)`, `statement_timeout = '3000ms'`, `lock_timeout = '500ms'`, and outer `LIMIT 51` (max 50 rows returned). Exact executed SQL is shown in the UI reasoning trace.
+- **Deterministic fast-path / fallback intents (7 allowlisted Zod intents):** `stockouts`, `excess_cash`, `supplier_reliability`, `channel_performance`, `sku_comparison`, `reorder_explanation`, and `delay_sensitivity`.
+- **Rendering:** Assistant prose renders through a pure-React safe Markdown subset (zero `dangerouslySetInnerHTML`) that converts exact `SKU-*` tokens to drawer buttons and `SUP-XX` tokens to `/suppliers?supplier=SUP-XX` links. Underlying Postgres rows, `summaryMetrics[]`, `reasoningSteps[]`, `toolTrace[]` (with exact SQL for `run_readonly_sql`), and pre-pagination `totalMatchCount` render alongside the prose; conversational/policy turns with no tabular columns omit the table cleanly.
 
 ---
 
@@ -159,7 +159,8 @@ Opening available stock `A = max(0, closing_on_hand - reserved_units)`.
 | `/api/inventory/[sku]` | Protected | GET | Full SKU detail: demand history, open POs, partial receipts, daily balance `B(t)`, supplier comparison |
 | `/api/inventory/[sku]/simulate` | Protected (origin-checked) | POST | Read-only in-memory simulation (`mode`, `extraDelayDays`, optional override `orderQty`) |
 | `/api/suppliers` | Protected | GET | All 15 suppliers + open overdue lines |
-| `/api/ask` | Protected (origin + rate-limited) | POST | Grounded natural-language Q&A |
+| `/api/ask` | Protected (origin + rate-limited) | POST | Grounded natural-language Q&A (JSON, backward-compatible) |
+| `/api/ask/stream` | Protected (origin + rate-limited) | POST | Grounded multi-turn assistant streaming SSE (`status`/`tool`/`delta`/`done`/`error`) |
 
 Every protected API returns `Cache-Control: private, no-store` and verifies the session independently of middleware.
 
@@ -169,10 +170,10 @@ Every protected API returns `Cache-Control: private, no-store` and verifies the 
 
 - **Password hashing:** Node `crypto.scrypt` with per-user 16-byte random salt + `timingSafeEqual`.
 - **Sessions:** HMAC-SHA256 signed token containing `{ sub, tid, role, ver, iat, exp }` (8-hour expiry), verified against `users.session_version` server-side. Cookie flags: `HttpOnly; SameSite=Lax; Path=/; Max-Age=28800` (+ `Secure` in production / `COOKIE_SECURE=true`, no `Domain` attribute).
-- **Least-privilege DB:** Privileged `MIGRATION_DATABASE_URL` runs DDL/grants/seed; runtime `DATABASE_URL` connects as `meridian_app` with `SELECT` on scoped views/business tables and narrow `INSERT/UPDATE` strictly on `rate_buckets`, `audit_logs`, and `users.session_version` (via `SECURITY DEFINER` function or scoped column grant). No business-data write/reseed endpoint exists.
-- **Rate limiting (atomic Postgres):** `5` failed logins per account/IP bucket per 15 minutes; `10` Ask requests per user per minute. Returns `429` with `Retry-After`.
-- **Input & CSRF:** Strict Zod `.strict()` schemas rejecting unknown keys, oversized strings (`question <= 300 chars`), out-of-range horizons; parameterized Drizzle queries; allowlisted sort keys; `Origin` header check on all `POST` handlers.
-- **Audit log privacy:** Record event type, `request_id`, `tenant_id`, `user_id`, outcome, latency ms, and structured intent name/status — **never raw prompts, passwords, tokens, or stack traces**.
+- **Least-privilege DB:** Privileged `MIGRATION_DATABASE_URL` runs DDL/grants/seed; runtime `DATABASE_URL` connects as `meridian_app` with `SELECT` on business tables, column-scoped `SELECT` on `users`, `SELECT/INSERT/UPDATE` on `rate_buckets`, strictly write-only `INSERT` on `audit_logs`, and `EXECUTE` on `public.revoke_user_sessions`. Optional `AI_READONLY_DATABASE_URL` connects as **`meridian_ai_reader`** (separate role, zero membership in `meridian_app`) with `SELECT` **only** on the 10 business tables + `v_open_po_lines`, zero grants on `users`/`tenants`/`rate_buckets`/`audit_logs`/`schema_migrations`/`revoke_user_sessions`, and strict per-tenant RLS (`tenant_id = NULLIF(current_setting('app.tenant_id', true), '')::uuid`). No business-data write/reseed endpoint exists.
+- **Rate limiting (atomic Postgres):** `5` failed logins per account/IP bucket per 15 minutes; `15` Ask requests per user per minute (shared across `/api/ask` and `/api/ask/stream`). Returns `429` with `Retry-After`.
+- **Input & CSRF:** Strict Zod `.strict()` schemas rejecting unknown keys, oversized strings (`question <= 600 chars`, `history <= 8` messages of `<= 1,500` chars, body `<= 24,576` bytes), out-of-range horizons; parameterized Drizzle queries; allowlisted sort keys; `Origin` header check on all `POST` handlers.
+- **Audit log privacy:** Record event type, `request_id`, `tenant_id`, `user_id`, outcome, latency ms, structured intent name/status, `toolCount`, and `usedSql` — **never raw prompts, thread history, executed SQL text, passwords, tokens, or stack traces**.
 
 ---
 

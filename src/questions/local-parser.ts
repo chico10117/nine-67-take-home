@@ -40,6 +40,10 @@ function isInjection(text: string): boolean {
   return INJECTION_PATTERNS.some((pattern) => pattern.test(text));
 }
 
+export function isInjectionQuestion(question: string): boolean {
+  return isInjection(matchText(question));
+}
+
 function cleanQuery(raw: string): string {
   return raw
     .replace(/[?.!,;:]+$/g, "")

@@ -85,3 +85,56 @@ GRANT SELECT, INSERT, UPDATE ON rate_buckets TO meridian_app;
 -- Runtime role is strictly write-only (INSERT) on audit_logs; no SELECT, UPDATE, or DELETE.
 GRANT INSERT ON audit_logs TO meridian_app;
 GRANT USAGE ON SEQUENCE audit_logs_id_seq TO meridian_app;
+
+-- ─────────────────────────────────────────────────────────────────────────────
+-- meridian_ai_reader: least-privilege role for the grounded assistant's sandboxed
+-- `run_readonly_sql` tool. NO membership in meridian_app. SELECT-only on business
+-- facts, zero access to users/tenants/rate_buckets/audit_logs/schema_migrations or
+-- revoke_user_sessions, and strict per-tenant RLS keyed on `app.tenant_id`.
+-- When `app.tenant_id` is unset or names another tenant, PostgreSQL returns 0 rows.
+-- Wrapped in a DO block so managed providers without CREATEROLE (role absent) still migrate.
+-- ─────────────────────────────────────────────────────────────────────────────
+DO $$
+DECLARE
+  ai_table text;
+  membership record;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'meridian_ai_reader') THEN
+    RAISE NOTICE 'meridian_ai_reader role is absent; skipping AI read-only grants.';
+    RETURN;
+  END IF;
+
+  -- Strip any inherited role memberships (must never act as meridian_app or anything else).
+  FOR membership IN
+    SELECT g.rolname AS granted_role
+    FROM pg_auth_members m
+    JOIN pg_roles g ON g.oid = m.roleid
+    JOIN pg_roles r ON r.oid = m.member
+    WHERE r.rolname = 'meridian_ai_reader'
+  LOOP
+    EXECUTE format('REVOKE %I FROM meridian_ai_reader', membership.granted_role);
+  END LOOP;
+
+  REVOKE ALL ON ALL TABLES IN SCHEMA public FROM meridian_ai_reader;
+  REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM meridian_ai_reader;
+  REVOKE ALL ON ALL FUNCTIONS IN SCHEMA public FROM meridian_ai_reader;
+  REVOKE ALL ON FUNCTION public.revoke_user_sessions(uuid, uuid) FROM meridian_ai_reader;
+  GRANT USAGE ON SCHEMA public TO meridian_ai_reader;
+  GRANT SELECT ON suppliers, products, product_suppliers, daily_sales_channel, daily_inventory,
+    purchase_orders, purchase_order_lines, po_receipts, planning_snapshots, sku_metrics,
+    v_open_po_lines TO meridian_ai_reader;
+
+  FOREACH ai_table IN ARRAY ARRAY[
+    'suppliers', 'products', 'product_suppliers', 'daily_sales_channel', 'daily_inventory',
+    'purchase_orders', 'purchase_order_lines', 'po_receipts', 'planning_snapshots', 'sku_metrics'
+  ]
+  LOOP
+    EXECUTE format('DROP POLICY IF EXISTS meridian_ai_reader_tenant_select ON public.%I', ai_table);
+    EXECUTE format(
+      'CREATE POLICY meridian_ai_reader_tenant_select ON public.%I FOR SELECT TO meridian_ai_reader '
+      'USING (tenant_id = NULLIF(current_setting(''app.tenant_id'', true), '''')::uuid)',
+      ai_table
+    );
+  END LOOP;
+END;
+$$;

@@ -2,7 +2,7 @@ import { type TransactionSql } from "postgres";
 import { z } from "zod";
 import { DEFAULT_TENANT_SLUG } from "../src/contracts/constants";
 import { DbCommandError, runDbCommand } from "./cli";
-import { getErrorCode, getMigrationSql, getRuntimeSql, loadLocalEnv } from "./client";
+import { getAiReadonlySql, getErrorCode, getMigrationSql, getRuntimeSql, loadLocalEnv } from "./client";
 import { verifyFacts, type Report } from "./verify-facts";
 import { verifyScenarios } from "./verify-scenarios";
 
@@ -20,6 +20,84 @@ async function expectDenied(tx: TransactionSql, probe: (sp: TransactionSql) => P
     return getErrorCode(error) ?? "unexpected error";
   }
   return "allowed";
+}
+
+const aiReaderRelations = [
+  "suppliers", "products", "product_suppliers", "daily_sales_channel", "daily_inventory", "purchase_orders",
+  "purchase_order_lines", "po_receipts", "planning_snapshots", "sku_metrics",
+];
+const aiReaderForbidden = ["users", "tenants", "rate_buckets", "audit_logs", "schema_migrations"];
+
+/** Static catalog checks for `meridian_ai_reader`, run through the privileged migration connection. */
+async function verifyAiReaderGrants(tx: TransactionSql, report: Report): Promise<boolean> {
+  const [present] = z.array(z.object({ exists: z.boolean() })).parse(await tx`
+    SELECT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'meridian_ai_reader') AS exists
+  `);
+  if (!present?.exists) {
+    report("AI reader role (meridian_ai_reader)", "absent — run_readonly_sql disabled", true);
+    return false;
+  }
+  const selectable = [...aiReaderRelations, "v_open_po_lines"].map((name) => `public.${name}`);
+  const forbidden = aiReaderForbidden.map((name) => `public.${name}`);
+  const [checks] = z.array(z.object({
+    role_ok: z.boolean(), no_membership: z.boolean(), select_ok: z.boolean(), forbidden_ok: z.boolean(),
+    function_ok: z.boolean(), policies: z.number().int(),
+  })).parse(await tx`
+    SELECT
+      EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'meridian_ai_reader'
+        AND NOT rolsuper AND NOT rolcreaterole AND NOT rolcreatedb AND NOT rolbypassrls AND NOT rolinherit) AS role_ok,
+      NOT EXISTS (SELECT 1 FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+        WHERE r.rolname = 'meridian_ai_reader') AS no_membership,
+      NOT EXISTS (
+        SELECT 1 FROM unnest(${tx.array(selectable)}::text[]) AS r(name)
+        WHERE NOT has_table_privilege('meridian_ai_reader', r.name, 'SELECT')
+          OR has_table_privilege('meridian_ai_reader', r.name, 'INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+          OR has_any_column_privilege('meridian_ai_reader', r.name, 'INSERT, UPDATE')
+      ) AS select_ok,
+      NOT EXISTS (
+        SELECT 1 FROM unnest(${tx.array(forbidden)}::text[]) AS r(name)
+        WHERE has_table_privilege('meridian_ai_reader', r.name, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')
+          OR has_any_column_privilege('meridian_ai_reader', r.name, 'SELECT, INSERT, UPDATE')
+      ) AS forbidden_ok,
+      NOT has_function_privilege('meridian_ai_reader', 'public.revoke_user_sessions(uuid, uuid)', 'EXECUTE') AS function_ok,
+      (SELECT count(*)::int FROM pg_policies
+        WHERE schemaname = 'public' AND policyname = 'meridian_ai_reader_tenant_select'
+          AND cmd = 'SELECT' AND roles = ARRAY['meridian_ai_reader']::name[]
+          AND tablename = ANY(${tx.array(aiReaderRelations)}::text[])) AS policies
+  `);
+  const passed = !!checks && checks.role_ok && checks.no_membership && checks.select_ok && checks.forbidden_ok
+    && checks.function_ok && checks.policies === aiReaderRelations.length;
+  report(
+    "AI reader role / SELECT-only grants / tenant RLS",
+    checks
+      ? `role=${checks.role_ok} solo=${checks.no_membership} select=${checks.select_ok} forbidden=${checks.forbidden_ok} fn=${checks.function_ok} policies=${checks.policies}/${aiReaderRelations.length}`
+      : "missing",
+    passed,
+  );
+  return true;
+}
+
+/** Live probes connected as `meridian_ai_reader` (only when `AI_READONLY_DATABASE_URL` is set). */
+async function verifyAiReaderLive(tenantId: string, report: Report): Promise<void> {
+  const sql = getAiReadonlySql();
+  if (!sql) {
+    report("AI reader live probes", "skipped (AI_READONLY_DATABASE_URL unset)", true);
+    return;
+  }
+  await sql.begin("isolation level repeatable read read only", async (tx) => {
+    const users = await expectDenied(tx, (sp) => sp`SELECT id FROM public.users LIMIT 1`);
+    report("AI reader SELECT users", users, users === "42501");
+    const [unscoped] = z.array(z.object({ n: z.number().int() })).parse(
+      await tx`SELECT count(*)::int AS n FROM public.products`,
+    );
+    report("AI reader products without app.tenant_id (RLS)", `${unscoped?.n ?? "?"} rows`, unscoped?.n === 0);
+    await tx`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
+    const [scoped] = z.array(z.object({ n: z.number().int() })).parse(
+      await tx`SELECT count(*)::int AS n FROM public.products`,
+    );
+    const scopedOk = (scoped?.n ?? 0) > 0;
+    report("AI reader products with app.tenant_id", scopedOk ? `allowed (${scoped?.n} rows)` : "denied", scopedOk);
+  });
 }
 
 async function verifyRuntime(email: string, report: Report): Promise<void> {
@@ -103,6 +181,8 @@ async function verify(): Promise<void> {
   if (!email) throw new DbCommandError("Set DEMO_USER_EMAIL before verifying the database.");
 
   const results: { Check: string; Observed: string; Result: string }[] = [];
+  let tenantId: string | null = null;
+  let aiReaderPresent = false;
   const report: Report = (check, actual, passed) => results.push({ Check: check, Observed: actual, Result: passed ? "PASS" : "FAIL" });
   try {
     await getMigrationSql().begin("isolation level repeatable read read only", async (tx) => {
@@ -112,6 +192,7 @@ async function verify(): Promise<void> {
         SELECT id FROM tenants WHERE slug = ${DEFAULT_TENANT_SLUG}
       `);
       if (!tenant) throw new DbCommandError("The demo tenant is missing. Run db:seed before db:verify.");
+      tenantId = tenant.id;
       await verifyFacts(tx, tenant.id, report);
       const [reviewer] = z.array(z.object({ valid: z.boolean() })).parse(await tx`
         SELECT is_active AND role = 'demo_operator'
@@ -158,6 +239,10 @@ async function verify(): Promise<void> {
       );
     });
     await verifyRuntime(email, report);
+    if (tenantId) {
+      aiReaderPresent = await getMigrationSql().begin((tx) => verifyAiReaderGrants(tx, report));
+      if (aiReaderPresent) await verifyAiReaderLive(tenantId, report);
+    }
   } finally {
     if (results.length) console.table(results);
   }

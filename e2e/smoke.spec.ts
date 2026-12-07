@@ -332,7 +332,7 @@ test("5 · supplier trade-offs side by side and live read-only simulation", asyn
 
 // ─────────────────────────────── 6. Ask the Data parity ───────────────────────────────
 
-test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desktop: 4 asks)", async ({ page, baseURL }, info) => {
+test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desktop: 5 asks)", async ({ page, baseURL }, info) => {
   test.skip(!isDesktop(info), "Ask budget: the full Ask journey runs on desktop only");
   await gotoCockpit(page, baseURL);
   const snapshot = (await (await page.request.get("/api/snapshot")).json()) as { stockout30dCount: number };
@@ -340,9 +340,10 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await expect(stockoutPill).toContainText(String(snapshot.stockout30dCount));
   await expect(page.getByText(`${snapshot.stockout30dCount} stockout`, { exact: true })).toBeVisible();
 
+  const isAskUrl = (url: string) => url.endsWith("/api/ask") || url.endsWith("/api/ask/stream");
   const ask = page.getByRole("region", { name: "Ask the Data" }).or(page.locator("section").filter({ has: page.getByRole("heading", { name: "Ask the Data" }) })).first();
   const askQ = async (q: string) => {
-    const done = page.waitForResponse((r) => r.url().endsWith("/api/ask") && r.request().method() === "POST");
+    const done = page.waitForResponse((r) => isAskUrl(r.url()) && r.request().method() === "POST");
     await ask.getByRole("button", { name: q, exact: true }).first().click();
     const res = await done;
     expect(res.status(), `Ask: ${q}`).toBe(200);
@@ -353,7 +354,7 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   await askQ("Which products will run out in the next 30 days?");
   await expect(ask.getByTestId("ask-total-count")).toHaveText(String(snapshot.stockout30dCount));
   await expect(ask.getByText("$$")).toHaveCount(0);
-  await expect(ask.getByText("NaN")).toHaveCount(0);
+  await expect(ask.getByText(/\bNaN\b/)).toHaveCount(0);
   await shot(page, "live-ask-30d-1440.png");
   info.annotations.push({ type: "stockout-parity", description: `${snapshot.stockout30dCount}` });
 
@@ -376,22 +377,37 @@ test("6 · Ask the Data matches the cockpit and drills into the SKU drawer (desk
   // (3) Delay sensitivity for SUP-04.
   await askQ("What happens if SUP-04 is 10 days late on open purchase orders?");
   await expect(ask.getByText("delay_sensitivity", { exact: true })).toBeVisible();
-  await expect(ask.getByText("NaN")).toHaveCount(0);
+  await expect(ask.getByText(/\bNaN\b/)).toHaveCount(0);
 
-  // (4) Off-topic → graceful "unsupported".
+  // (4) Off-topic → graceful "unsupported" (streams via /api/ask/stream inside the active thread).
   const input = page.getByLabel("Ask a question about inventory");
   await input.fill("What is the weather in Lisbon tomorrow?");
-  const done = page.waitForResponse((r) => r.url().endsWith("/api/ask") && r.request().method() === "POST");
+  const done = page.waitForResponse((r) => isAskUrl(r.url()) && r.request().method() === "POST");
   await ask.getByRole("button", { name: "Ask", exact: true }).click();
   expect((await done).status()).toBe(200);
-  await expect(ask.getByText("Try one of these")).toBeVisible();
+  await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
+  await expect(ask.getByText("Try one of these", { exact: true })).toBeVisible();
+  await expect(ask.getByTestId("ask-turn")).toHaveCount(4);
+
+  // "New thread" clears in-memory history and collapses the briefing thread.
+  await ask.getByRole("button", { name: "New thread" }).click();
+  await expect(ask.getByTestId("ask-turn")).toHaveCount(0);
+
+  // (5) Conversational identity offline → warm intro with NO empty "No matching rows" box.
+  await input.fill("who are you?");
+  const introDone = page.waitForResponse((r) => r.url().endsWith("/api/ask/stream") && r.request().method() === "POST");
+  await ask.getByRole("button", { name: "Ask", exact: true }).click();
+  expect((await introDone).status()).toBe(200);
+  await expect(ask.getByLabel("Computing answer")).toHaveCount(0);
+  await expect(ask.getByText(/Morning Inventory Assistant/)).toBeVisible();
+  await expect(ask.getByText("No matching rows")).toHaveCount(0);
 });
 
 test("6m · Ask the Data focused check on mobile (1 ask)", async ({ page, baseURL }, info) => {
   test.skip(isDesktop(info), "mobile-only Ask check");
   await gotoCockpit(page, baseURL);
   const snapshot = (await (await page.request.get("/api/snapshot")).json()) as { stockout30dCount: number };
-  const done = page.waitForResponse((r) => r.url().endsWith("/api/ask") && r.request().method() === "POST");
+  const done = page.waitForResponse((r) => (r.url().endsWith("/api/ask") || r.url().endsWith("/api/ask/stream")) && r.request().method() === "POST");
   await page.getByRole("button", { name: "Which products will run out in the next 30 days?", exact: true }).click();
   expect((await done).status()).toBe(200);
   await expect(page.getByTestId("ask-total-count")).toHaveText(String(snapshot.stockout30dCount));

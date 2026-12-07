@@ -6,7 +6,7 @@ export const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
 export const OPENAI_TIMEOUT_MS = 4_000;
 export const OPENAI_MAX_OUTPUT_TOKENS = 220;
 export const OPENAI_MAX_PROMPT_CHARS = 3_600;
-export const DEFAULT_OPENAI_MODEL = "gpt-6-luna";
+export const DEFAULT_OPENAI_MODEL = "gpt-6.2-sol";
 
 export function resolveOpenAiModel(env: NodeJS.ProcessEnv): string {
   return env.OPENAI_MODEL?.trim() || DEFAULT_OPENAI_MODEL;

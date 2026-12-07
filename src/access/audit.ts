@@ -32,6 +32,8 @@ const ALLOWED_META_KEYS = new Set<string>([
   "matchCount",
   "cached",
   "groupBy",
+  "toolCount",
+  "usedSql",
 ]);
 
 const MAX_META_STRING_LENGTH = 80;
