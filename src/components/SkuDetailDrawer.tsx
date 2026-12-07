@@ -85,12 +85,12 @@ export function SkuDetailDrawer({ sku, onClose }: { sku: string; onClose: () => 
       >
         <div className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-hairline bg-card px-4 md:px-6">
           <p id={titleId} className="min-w-0 truncate text-[13px] text-ink-2">
-            <span className="eyebrow mr-2">SKU detail</span>
+            <span className="sr-only">SKU detail </span>
             <span className="font-mono font-semibold text-ink">{sku}</span>
           </p>
           <div className="flex items-center gap-1">
             <Link href={`/skus/${sku}`} className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12.5px] font-medium text-brand hover:bg-brand-soft">
-              Open permalink <ArrowUpRight size={14} aria-hidden />
+              Open page <ArrowUpRight size={14} aria-hidden />
             </Link>
             <button type="button" onClick={onClose} aria-label="Close detail" className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-ink-2 hover:bg-subtle hover:text-ink">
               <X size={16} aria-hidden />

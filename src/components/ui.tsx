@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { clsx } from "clsx";
 import type { PriorityReason, RecommendedAction } from "@/contracts";
-import { ACTION_LABELS, REASON_LABELS } from "@/lib/format";
+import { ACTION_LABELS } from "@/lib/format";
 
 export function cx(...parts: Parameters<typeof clsx>): string {
   return clsx(...parts);
@@ -21,38 +21,6 @@ const ACTION_TONE: Record<RecommendedAction, string> = {
   stop_buying: "bg-excess-soft text-excess border-excess/30",
   hold: "bg-subtle text-ink-2 border-hairline",
 };
-
-export function ReasonBadge({ reason, size = "sm" }: { reason: PriorityReason; size?: "xs" | "sm" }) {
-  const tone = REASON_TONE[reason];
-  return (
-    <span
-      className={cx(
-        "inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border font-medium",
-        tone.text,
-        tone.bg,
-        tone.border,
-        size === "xs" ? "px-1.5 py-px text-[10.5px]" : "px-2 py-0.5 text-[11.5px]",
-      )}
-    >
-      <span aria-hidden className={cx("h-1.5 w-1.5 rounded-full", tone.dot)} />
-      {REASON_LABELS[reason]}
-    </span>
-  );
-}
-
-export function FlagDots({ flags }: { flags: readonly PriorityReason[] }) {
-  if (flags.length === 0) return null;
-  return (
-    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10.5px] text-ink-3">
-      {flags.map((flag) => (
-        <span key={flag} className="inline-flex items-center gap-1">
-          <span aria-hidden className={cx("h-1.5 w-1.5 rounded-full", REASON_TONE[flag].dot)} />
-          <span>+ {REASON_LABELS[flag]}</span>
-        </span>
-      ))}
-    </span>
-  );
-}
 
 export function ActionPill({ action, className }: { action: RecommendedAction; className?: string }) {
   return (
@@ -75,29 +43,6 @@ export function Tag({ children, tone = "neutral", mono = false, title }: { child
     <span title={title} className={cx("inline-flex items-center whitespace-nowrap rounded-md border px-1.5 py-px text-[10.5px] font-medium", tones[tone], mono && "font-mono")}>
       {children}
     </span>
-  );
-}
-
-export function ChannelPill({ channel }: { channel: "retail" | "dtc" | "balanced" }) {
-  const label = channel === "dtc" ? "DTC" : channel === "retail" ? "Retail" : "Balanced";
-  return <Tag tone={channel === "dtc" ? "brand" : "neutral"}>{label}</Tag>;
-}
-
-export function Card({ children, className, as: As = "section" }: { children: ReactNode; className?: string; as?: "section" | "div" | "article" }) {
-  return <As className={cx("rounded-xl border border-hairline bg-card", className)}>{children}</As>;
-}
-
-export function SectionHeading({ eyebrow, title, aside, id }: { eyebrow?: string; title: string; aside?: ReactNode; id?: string }) {
-  return (
-    <div className="flex flex-wrap items-end justify-between gap-3">
-      <div>
-        {eyebrow ? <p className="eyebrow">{eyebrow}</p> : null}
-        <h2 id={id} className="font-display text-[19px] font-semibold leading-tight text-ink">
-          {title}
-        </h2>
-      </div>
-      {aside}
-    </div>
   );
 }
 
@@ -131,9 +76,9 @@ export function Stat({ label, value, sub, tone }: { label: string; value: ReactN
   const toneClass = tone ? { critical: "text-critical", warning: "text-warning", healthy: "text-healthy", excess: "text-excess" }[tone] : "text-ink";
   return (
     <div className="min-w-0">
-      <dt className="text-[10.5px] font-semibold uppercase tracking-[0.07em] text-ink-3">{label}</dt>
-      <dd className={cx("tabular-nums mt-0.5 text-[15px] font-semibold", toneClass)}>{value}</dd>
-      {sub ? <dd className="tabular-nums text-[11px] text-ink-3">{sub}</dd> : null}
+      <dt className="text-[11px] font-semibold uppercase tracking-[0.07em] text-ink-3">{label}</dt>
+      <dd className={cx("tabular-nums mt-1 text-[17px] font-semibold", toneClass)}>{value}</dd>
+      {sub ? <dd className="tabular-nums mt-0.5 text-[11.5px] text-ink-3">{sub}</dd> : null}
     </div>
   );
 }

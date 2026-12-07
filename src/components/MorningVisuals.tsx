@@ -130,10 +130,10 @@ export function MorningVisuals({
 
   const ticks = [
     { day: 0, label: "Today" },
-    { day: 7, label: `D7 · ${formatMonthDay(addDaysIso(asOfDate, 6))}` },
-    { day: 14, label: `D14 · ${formatMonthDay(addDaysIso(asOfDate, 13))}` },
-    { day: 21, label: `D21 · ${formatMonthDay(addDaysIso(asOfDate, 20))}` },
-    { day: 30, label: `D30 · ${formatMonthDay(addDaysIso(asOfDate, 29))}` },
+    { day: 7, label: formatMonthDay(addDaysIso(asOfDate, 6)) },
+    { day: 14, label: formatMonthDay(addDaysIso(asOfDate, 13)) },
+    { day: 21, label: formatMonthDay(addDaysIso(asOfDate, 20)) },
+    { day: 30, label: formatMonthDay(addDaysIso(asOfDate, 29)) },
   ];
 
   return (
@@ -160,7 +160,6 @@ export function MorningVisuals({
               <>
                 <strong className="text-ink">{activePoints.length}</strong> SKUs ·{" "}
                 <strong className="text-critical">{formatCurrencyCents(activeExposure, { compact: true })}</strong>
-                <span className="hidden text-ink-3 sm:inline"> · click a dot to inspect</span>
               </>
             )}
           </p>
@@ -190,7 +189,7 @@ export function MorningVisuals({
                 y={19}
                 className="fill-critical/70 text-[8.5px] font-semibold uppercase tracking-[0.06em]"
               >
-                Urgent ≤10d
+                ≤10 days
               </text>
 
               {/* Vertical guide ticks */}

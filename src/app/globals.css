@@ -63,13 +63,9 @@ body {
   letter-spacing: -0.012em;
 }
 
-.eyebrow {
-  font-size: 0.6875rem;
-  line-height: 1rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink-muted);
+::selection {
+  background-color: #dfe6f0;
+  color: var(--ink-primary);
 }
 
 :focus-visible {

@@ -15,7 +15,7 @@ import {
   formatUnits,
   REASON_LABELS,
 } from "@/lib/format";
-import { ActionPill, buttonClass, ChannelPill, cx, ErrorBanner, FlagDots, inputClass, ReasonBadge, REASON_TONE, Skeleton, Tag } from "./ui";
+import { ActionPill, buttonClass, cx, ErrorBanner, inputClass, REASON_TONE, Skeleton } from "./ui";
 
 type ReasonFilter = "all" | "actionable" | PriorityReason;
 
@@ -184,7 +184,7 @@ export function InventoryTable({
                 value={query}
                 maxLength={80}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={`Search all ${snapshot.totalSkus} SKUs — code, name, supplier…`}
+                placeholder={`Search ${snapshot.totalSkus} SKUs`}
                 className={cx(inputClass, "w-full pl-8")}
               />
             </div>
@@ -236,7 +236,7 @@ export function InventoryTable({
       ) : data.totalMatching === 0 ? (
         <div className="flex flex-col items-center gap-2 px-4 py-14 text-center">
           <p className="font-display text-[17px] font-semibold">No SKUs match these filters</p>
-          <p className="max-w-sm text-[13px] text-ink-3">Try a broader search or remove a filter. Every one of the {snapshot.totalSkus} SKUs is searchable, including healthy and excess items.</p>
+          <p className="max-w-sm text-[13px] text-ink-3">Try a broader search or remove a filter.</p>
           <button type="button" onClick={clearAll} className={cx(buttonClass.secondary, "mt-2")}>
             <X size={14} aria-hidden /> Clear filters
           </button>
@@ -251,7 +251,7 @@ export function InventoryTable({
       <div className="tabular-nums flex flex-wrap items-center justify-between gap-3 border-t border-hairline px-4 py-2.5 text-[12px] text-ink-2 lg:px-5">
         <div className="flex flex-wrap items-center gap-3">
           <span aria-live="polite">
-            Showing <strong>{start}–{end}</strong> of <strong>{data.totalMatching}</strong> SKUs
+            <strong>{start}–{end}</strong> of <strong>{data.totalMatching}</strong>
             {isFiltered ? (
               <button type="button" onClick={clearAll} className="ml-2 text-brand underline underline-offset-2">Clear filters</button>
             ) : null}
@@ -265,11 +265,11 @@ export function InventoryTable({
             ))}
           </select>
           <button type="button" className={cx(buttonClass.secondary, "h-7 px-2")} disabled={data.page <= 1} onClick={() => setFilters((f) => ({ ...f, page: f.page - 1 }))} aria-label="Previous page">
-            <ChevronLeft size={14} aria-hidden /> Previous
+            <ChevronLeft size={14} aria-hidden />
           </button>
           <span className="text-ink-3">{data.page} / {data.totalPages}</span>
           <button type="button" className={cx(buttonClass.secondary, "h-7 px-2")} disabled={data.page >= data.totalPages} onClick={() => setFilters((f) => ({ ...f, page: f.page + 1 }))} aria-label="Next page">
-            Next <ChevronRight size={14} aria-hidden />
+            <ChevronRight size={14} aria-hidden />
           </button>
         </div>
       </div>
@@ -294,41 +294,54 @@ function ImpactCell({ item, align = "right" }: { item: InventoryListItemDto; ali
   const cls = align === "right" ? "text-right" : "text-left";
   if (item.exposure30dCents > 0) {
     return (
-      <div className={cls}>
-        <div className="tabular-nums text-[14px] font-semibold text-critical">{formatCurrencyCents(item.exposure30dCents, { compact: true })}</div>
-        <div className="text-[10.5px] text-ink-3">30d contrib. exposure</div>
+      <div className={cx(cls, "tabular-nums text-[15px] font-semibold text-critical")} title="30-day contribution exposure">
+        {formatCurrencyCents(item.exposure30dCents, { compact: true })}
+        <span className="sr-only"> exposure</span>
       </div>
     );
   }
   if (item.excessValueCents > 0) {
     return (
-      <div className={cls}>
-        <div className="tabular-nums text-[14px] font-semibold text-excess">{formatCurrencyCents(item.excessValueCents, { compact: true })}</div>
-        <div className="text-[10.5px] text-ink-3">excess at std cost</div>
+      <div className={cx(cls, "tabular-nums text-[15px] font-semibold text-excess")} title="Excess at standard cost">
+        {formatCurrencyCents(item.excessValueCents, { compact: true })}
+        <span className="sr-only"> excess</span>
       </div>
     );
   }
-  return <div className={cx(cls, "text-[12px] text-ink-3")}>—</div>;
+  return <div className={cx(cls, "text-[13px] text-ink-3")}>—</div>;
+}
+
+/** One crisp detail line under the action: qty · supplier, or what to do with whom. */
+function actionDetail(item: InventoryListItemDto): string {
+  switch (item.recommendedAction) {
+    case "reorder":
+      return `${formatUnits(item.recommendedQtyUnits)} u · ${item.recommendedSupplierCode}${item.recommendedMode === "expedite" ? " · expedite" : ""}`;
+    case "confirm_or_expedite_po":
+      return item.recommendedSupplierCode;
+    case "stop_buying":
+      return `${formatUnits(item.excessUnits)} u over`;
+    default:
+      return "";
+  }
 }
 
 function ActionCell({ item }: { item: InventoryListItemDto }) {
-  const line =
-    item.recommendedAction === "reorder"
-      ? `${formatUnits(item.recommendedQtyUnits)} u · ${item.recommendedSupplierCode}`
-      : item.recommendedAction === "confirm_or_expedite_po"
-        ? `with ${item.recommendedSupplierCode}`
-        : item.recommendedAction === "stop_buying"
-          ? `${formatUnits(item.excessUnits)} u over policy`
-          : `Pref. ${item.recommendedSupplierCode}`;
+  const detail = actionDetail(item);
+  const tooltip = [
+    item.recommendedOrderCashCents > 0 ? `${formatCurrencyCents(item.recommendedOrderCashCents)} order cash` : null,
+    item.actionDeadlineDate ? `Deadline ${formatShortDate(item.actionDeadlineDate)}` : null,
+  ].filter(Boolean).join(" · ");
   return (
-    <div className="space-y-0.5">
-      <div className="flex flex-wrap items-center gap-1.5">
-        <ActionPill action={item.recommendedAction} />
-        {item.recommendedAction === "reorder" && item.recommendedMode === "expedite" ? <Tag tone="warning">Expedite</Tag> : null}
-      </div>
-      <div className="tabular-nums text-[12px] text-ink-2">{line}</div>
-      {item.recommendedOrderCashCents > 0 ? <div className="tabular-nums text-[10.5px] text-ink-3">{formatCurrencyCents(item.recommendedOrderCashCents, { compact: true })} order cash</div> : null}
-      <div className="tabular-nums text-[11px] text-ink-3">{item.actionDeadlineDate ? <>Deadline <span className="font-medium text-ink">{formatMonthDay(item.actionDeadlineDate)}</span></> : "No deadline"}</div>
+    <div className="space-y-1" title={tooltip || undefined}>
+      <ActionPill action={item.recommendedAction} />
+      {detail || item.actionDeadlineDate ? (
+        <div className="tabular-nums text-[12px] text-ink-2">
+          {detail}
+          {item.actionDeadlineDate ? (
+            <span className="text-ink-3">{detail ? " · " : ""}by <span className="font-medium text-ink">{formatMonthDay(item.actionDeadlineDate)}</span></span>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -355,13 +368,8 @@ function StockGauge({ item }: { item: InventoryListItemDto }) {
           ? "bg-rop"
           : "bg-healthy";
 
-  const tooltip =
-    rop > 0
-      ? `${formatUnits(avail)} avail${inbound > 0 ? ` + ${formatUnits(inbound)} inbound` : ""} vs ROP ${formatUnits(rop)} (${Math.round((position / rop) * 100)}%)`
-      : `${formatUnits(avail)} avail · idle SKU (ROP 0)`;
-
   return (
-    <div className="ml-auto mt-1 flex w-[88px] items-center" title={tooltip} aria-hidden>
+    <div className="ml-auto flex w-[88px] items-center" aria-hidden>
       <div className="relative h-[5px] w-full overflow-hidden rounded-full bg-subtle">
         {availPct > 0 ? (
           <div className={cx("absolute inset-y-0 left-0", barTone)} style={{ width: `${Math.max(3, availPct)}%` }} />
@@ -383,29 +391,72 @@ function StockGauge({ item }: { item: InventoryListItemDto }) {
   );
 }
 
+function stockTooltip(item: InventoryListItemDto): string {
+  const rop = item.reorderPointUnits;
+  const parts = [`${formatUnits(item.availableUnits)} available`];
+  if (item.firmInboundUnits > 0) parts.push(`+${formatUnits(item.firmInboundUnits)} firm inbound`);
+  if (item.uncertainOverdueUnits > 0) parts.push(`${formatUnits(item.uncertainOverdueUnits)} uncertain overdue`);
+  parts.push(rop > 0 ? `ROP ${formatUnits(rop)} (${Math.round(((item.availableUnits + item.firmInboundUnits) / rop) * 100)}%)` : "idle SKU (ROP 0)");
+  parts.push(`DOS ${formatDos(item.daysOfSupply)}`);
+  return parts.join(" · ");
+}
+
 function StockCell({ item }: { item: InventoryListItemDto }) {
+  const low = item.daysOfSupply !== null && item.daysOfSupply < 14;
   return (
-    <div className="tabular-nums space-y-0.5 text-right text-[12px]">
-      <div><span className="text-[14px] font-semibold text-ink">{formatUnits(item.availableUnits)}</span> <span className="text-ink-3">avail.</span></div>
-      <div className="text-ink-2">{item.firmInboundUnits > 0 ? `+${formatUnits(item.firmInboundUnits)} firm inbound` : "No firm inbound"}</div>
-      {item.uncertainOverdueUnits > 0 ? <div className="text-warning">{formatUnits(item.uncertainOverdueUnits)} uncertain overdue</div> : null}
-      <div className={cx(item.daysOfSupply !== null && item.daysOfSupply < 14 ? "text-critical" : "text-ink-3")}>DOS {formatDos(item.daysOfSupply)}</div>
+    <div className="tabular-nums space-y-1.5 text-right" title={stockTooltip(item)}>
+      <div className="flex items-baseline justify-end gap-2">
+        <span className="text-[15px] font-semibold text-ink">{formatUnits(item.availableUnits)}</span>
+        <span className={cx("text-[12px]", low ? "font-medium text-critical" : "text-ink-3")}>
+          {item.daysOfSupply === null ? "—" : formatDos(item.daysOfSupply)}
+        </span>
+      </div>
       <StockGauge item={item} />
     </div>
   );
 }
 
+/** Short, scannable status headline. The full system sentence lives in the tooltip and the drawer. */
+function whyHeadline(item: InventoryListItemDto): { text: string; tone: string } {
+  if (item.firstDeficitDay !== null) return { text: `Stockout ${formatMonthDay(item.firstDeficitDate)} · day ${item.firstDeficitDay}`, tone: "text-critical" };
+  if (item.oldestDaysLate > 0) return { text: `${item.oldestDaysLate}d late · ${formatUnits(item.lateUnits)} u`, tone: "text-warning" };
+  if (item.excessUnits > 0) return { text: `${formatUnits(item.excessUnits)} u excess`, tone: "text-excess" };
+  if (item.primaryReason === "rop_trigger") return { text: "Below reorder point", tone: "text-rop" };
+  return { text: "On track", tone: "text-ink-3" };
+}
+
 function WhyCell({ item }: { item: InventoryListItemDto }) {
+  const head = whyHeadline(item);
+  const lateToo = item.firstDeficitDay !== null && item.oldestDaysLate > 0;
   return (
-    <div className="space-y-0.5">
-      <p className="tabular-nums text-[12.5px] leading-snug text-ink">{item.reasonSummary}</p>
-      <p className="tabular-nums text-[11px] text-ink-3">
-        {item.firstDeficitDay !== null ? <span className="text-critical">Deficit Day {item.firstDeficitDay} · {formatShortDate(item.firstDeficitDate)}</span> : null}
-        {item.firstDeficitDay !== null && item.oldestDaysLate > 0 ? " · " : null}
-        {item.oldestDaysLate > 0 ? <span className="text-warning">{item.oldestDaysLate} days late · {formatUnits(item.lateUnits)} u</span> : null}
-      </p>
+    <div title={item.reasonSummary}>
+      <p className={cx("tabular-nums text-[13px] font-medium leading-snug", head.tone)}>{head.text}</p>
+      {lateToo ? <p className="tabular-nums mt-0.5 text-[12px] text-warning">{item.oldestDaysLate}d late · {formatUnits(item.lateUnits)} u</p> : null}
+      <span className="sr-only">{item.reasonSummary}</span>
     </div>
   );
+}
+
+function ReasonLabel({ item }: { item: InventoryListItemDto }) {
+  const tone = REASON_TONE[item.primaryReason];
+  const extra = item.secondaryFlags.map((f) => REASON_LABELS[f]).join(", ");
+  return (
+    <span className={cx("inline-flex items-center gap-1.5 text-[12px] font-medium", tone.text)} title={extra ? `Also: ${extra}` : undefined}>
+      <span aria-hidden className={cx("h-1.5 w-1.5 rounded-full", tone.dot)} />
+      {REASON_LABELS[item.primaryReason]}
+      {item.secondaryFlags.length > 0 ? (
+        <span className="text-ink-3">
+          <span aria-hidden>+{item.secondaryFlags.length}</span>
+          <span className="sr-only">, also {extra}</span>
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+function productMeta(item: InventoryListItemDto): string {
+  const channel = item.primaryChannel === "dtc" ? "DTC" : item.primaryChannel === "retail" ? "Retail" : "Balanced";
+  return `${item.categoryLabel} · ${item.primarySupplierCode} · ${channel}`;
 }
 
 function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: readonly InventoryListItemDto[]; rankOffset: number; onOpenSku: (sku: string) => void; activeSku: string | null }) {
@@ -413,14 +464,14 @@ function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: read
     <div className="hidden md:block">
       <table className="w-full text-left">
         <caption className="sr-only">Priority-ranked SKUs. Select a product to open its detail drawer.</caption>
-        <thead className="border-b border-ink/80 text-[10.5px] uppercase tracking-[0.06em] text-ink-3">
+        <thead className="border-b border-hairline text-[11px] uppercase tracking-[0.06em] text-ink-3">
           <tr>
-            <th scope="col" className="w-[132px] py-2 pl-5 pr-3 font-semibold">Score &amp; reason</th>
-            <th scope="col" className="py-2 pr-3 font-semibold">Product</th>
-            <th scope="col" className="py-2 pr-3 font-semibold">Status / why today</th>
-            <th scope="col" className="w-[150px] py-2 pr-3 text-right font-semibold">Stock &amp; cover</th>
-            <th scope="col" className="w-[118px] py-2 pr-3 text-right font-semibold">Impact ($)</th>
-            <th scope="col" className="w-[178px] py-2 pr-5 font-semibold">Suggested action</th>
+            <th scope="col" className="w-[140px] py-2.5 pl-5 pr-3 font-semibold">Priority</th>
+            <th scope="col" className="py-2.5 pr-3 font-semibold">Product</th>
+            <th scope="col" className="py-2.5 pr-3 font-semibold">Status</th>
+            <th scope="col" className="w-[130px] py-2.5 pr-4 text-right font-semibold">Stock</th>
+            <th scope="col" className="w-[100px] py-2.5 pr-4 text-right font-semibold">Impact</th>
+            <th scope="col" className="w-[190px] py-2.5 pr-5 font-semibold">Action</th>
           </tr>
         </thead>
         <tbody>
@@ -430,17 +481,16 @@ function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: read
               data-testid="priority-row"
               data-sku={item.sku}
               onClick={() => onOpenSku(item.sku)}
-              className={cx("cursor-pointer border-b border-hairline align-top transition-colors hover:bg-subtle/70", activeSku === item.sku && "bg-brand-soft/60")}
+              className={cx("cursor-pointer border-b border-hairline align-top transition-colors last:border-b-0 hover:bg-subtle/70", activeSku === item.sku && "bg-brand-soft/60")}
             >
-              <td className="py-3 pl-5 pr-3">
+              <td className="py-4 pl-5 pr-3">
                 <div className="flex items-baseline gap-2">
-                  <span className="tabular-nums text-[10.5px] text-ink-3">#{rankOffset + idx + 1}</span>
                   <span className="tabular-nums font-display text-[22px] font-semibold leading-none text-ink">{item.priorityScoreRounded}</span>
+                  <span className="tabular-nums text-[11px] text-ink-3">#{rankOffset + idx + 1}</span>
                 </div>
-                <div className="mt-1.5"><ReasonBadge reason={item.primaryReason} size="xs" /></div>
-                <div className="mt-1"><FlagDots flags={item.secondaryFlags} /></div>
+                <div className="mt-1.5"><ReasonLabel item={item} /></div>
               </td>
-              <td className="py-3 pr-3">
+              <td className="py-4 pr-3">
                 <button
                   type="button"
                   onClick={(e) => {
@@ -450,19 +500,17 @@ function DesktopTable({ items, rankOffset, onOpenSku, activeSku }: { items: read
                   className="text-left"
                   aria-label={`Open detail for ${item.sku} ${item.name}`}
                 >
-                  <span className="block font-mono text-[11.5px] font-semibold text-ink-2">{item.sku}</span>
-                  <span className="block text-[13.5px] font-medium leading-snug text-ink hover:text-brand hover:underline hover:underline-offset-2">{item.name}</span>
+                  <span className="block text-[14px] font-medium leading-snug text-ink hover:text-brand hover:underline hover:underline-offset-2">{item.name}</span>
+                  <span className="mt-0.5 block text-[12px] text-ink-3">
+                    <span className="font-mono">{item.sku}</span> · {productMeta(item)}
+                    {item.isPinnedScenario ? <span className="text-brand"> · Pinned</span> : null}
+                  </span>
                 </button>
-                <div className="mt-1 flex flex-wrap items-center gap-1">
-                  <span className="text-[11px] text-ink-3">{item.categoryLabel} · {item.primarySupplierCode}</span>
-                  <ChannelPill channel={item.primaryChannel} />
-                  {item.isPinnedScenario ? <Tag tone="brand">Pinned</Tag> : null}
-                </div>
               </td>
-              <td className="py-3 pr-3"><WhyCell item={item} /></td>
-              <td className="py-3 pr-3"><StockCell item={item} /></td>
-              <td className="py-3 pr-3"><ImpactCell item={item} /></td>
-              <td className="py-3 pr-5"><ActionCell item={item} /></td>
+              <td className="py-4 pr-3"><WhyCell item={item} /></td>
+              <td className="py-4 pr-4"><StockCell item={item} /></td>
+              <td className="py-4 pr-4"><ImpactCell item={item} /></td>
+              <td className="py-4 pr-5"><ActionCell item={item} /></td>
             </tr>
           ))}
         </tbody>
@@ -476,31 +524,23 @@ function MobileCards({ items, rankOffset, onOpenSku }: { items: readonly Invento
     <ul className="divide-y divide-hairline md:hidden">
       {items.map((item, idx) => (
         <li key={item.sku} data-testid="priority-row" data-sku={item.sku}>
-          <button type="button" onClick={() => onOpenSku(item.sku)} className="block w-full px-4 py-3 text-left active:bg-subtle">
+          <button type="button" onClick={() => onOpenSku(item.sku)} className="block w-full px-4 py-4 text-left active:bg-subtle">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-1.5">
+                <div className="flex items-baseline gap-2">
                   <span className="tabular-nums font-display text-[20px] font-semibold leading-none">{item.priorityScoreRounded}</span>
-                  <ReasonBadge reason={item.primaryReason} size="xs" />
-                  <span className="tabular-nums text-[10.5px] text-ink-3">#{rankOffset + idx + 1}</span>
+                  <ReasonLabel item={item} />
+                  <span className="tabular-nums text-[11px] text-ink-3">#{rankOffset + idx + 1}</span>
                 </div>
-                <p className="mt-1.5 font-mono text-[11px] font-semibold text-ink-2">{item.sku}</p>
-                <p className="text-[14px] font-medium leading-snug">{item.name}</p>
-                <div className="mt-1 flex flex-wrap items-center gap-1">
-                  <span className="text-[11px] text-ink-3">{item.categoryLabel}</span>
-                  <ChannelPill channel={item.primaryChannel} />
-                  {item.isPinnedScenario ? <Tag tone="brand">Pinned</Tag> : null}
-                </div>
+                <p className="mt-2 text-[14px] font-medium leading-snug">{item.name}</p>
+                <p className="mt-0.5 text-[12px] text-ink-3"><span className="font-mono">{item.sku}</span> · {item.categoryLabel}{item.isPinnedScenario ? <span className="text-brand"> · Pinned</span> : null}</p>
               </div>
               <ImpactCell item={item} />
             </div>
-            <div className="mt-2"><WhyCell item={item} /></div>
-            <div className="mt-2 flex items-end justify-between gap-3 border-t border-dashed border-hairline pt-2">
+            <div className="mt-2.5"><WhyCell item={item} /></div>
+            <div className="mt-3 flex items-end justify-between gap-3">
               <ActionCell item={item} />
-              <div className="tabular-nums text-right text-[11.5px] text-ink-2">
-                <div><strong className="text-ink">{formatUnits(item.availableUnits)}</strong> avail.</div>
-                <div className="text-ink-3">DOS {formatDos(item.daysOfSupply)}</div>
-              </div>
+              <div className="w-[120px] shrink-0"><StockCell item={item} /></div>
             </div>
           </button>
         </li>

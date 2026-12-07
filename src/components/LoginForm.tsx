@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import { Loader2, Lock } from "lucide-react";
+import { Loader2 } from "lucide-react";
 import { login } from "@/lib/data-source";
 import { cx } from "./ui";
 
@@ -108,7 +108,7 @@ export function LoginForm({ nextPath = "/" }: { nextPath?: string }) {
       </div>
 
       <button type="submit" disabled={submitting} className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-brand text-[14px] font-medium text-white hover:bg-[#122b4a] disabled:cursor-wait disabled:opacity-75">
-        {submitting ? <Loader2 size={16} aria-hidden className="animate-spin" /> : <Lock size={14} aria-hidden />}
+        {submitting ? <Loader2 size={16} aria-hidden className="animate-spin" /> : null}
         {submitting ? "Signing in…" : "Sign in"}
       </button>
     </form>

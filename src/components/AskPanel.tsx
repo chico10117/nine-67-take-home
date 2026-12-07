@@ -12,7 +12,6 @@ import {
   Loader2,
   MessageSquare,
   RotateCcw,
-  Sparkles,
   Square,
   Trash2,
   X,
@@ -41,7 +40,7 @@ import {
 import { askData, askDataStream, describeError, isApiError } from "@/lib/data-source";
 import { ACTION_LABELS, formatCurrencyCents, formatPercent, formatShortDate, formatUnits } from "@/lib/format";
 import { AskMarkdown } from "./AskMarkdown";
-import { buttonClass, cx, ErrorBanner, inputClass, Skeleton, Tag } from "./ui";
+import { buttonClass, cx, ErrorBanner, inputClass, Skeleton } from "./ui";
 
 const DEFAULT_MODEL_LABEL = "gpt-6.2-sol";
 
@@ -67,18 +66,13 @@ type Turn =
       message: string;
     };
 
-function sourceTagFor(response: Extract<AskResponseDto, { status: "answered" }>): {
-  label: string;
-  tone: "healthy" | "brand" | "warning";
-} {
-  if (response.parserSource === "local_rule") {
-    return { label: "deterministic", tone: "healthy" };
-  }
-  if (response.parserSource === "openai") {
-    const model = response.parserModel?.trim() || DEFAULT_MODEL_LABEL;
-    return { label: `openai · ${model}`, tone: "brand" };
-  }
-  return { label: "fallback", tone: "warning" };
+/** Visible sample questions on the idle bar; the rest sit behind "More". */
+const PRIMARY_SAMPLE_INDEXES = [0, 2, 3] as const;
+
+function sourceLabelFor(response: Extract<AskResponseDto, { status: "answered" }>): string {
+  if (response.parserSource === "local_rule") return "deterministic";
+  if (response.parserSource === "openai") return `openai · ${response.parserModel?.trim() || DEFAULT_MODEL_LABEL}`;
+  return "fallback";
 }
 
 function summarizeResponseForHistory(response: AskResponseDto): string {
@@ -122,6 +116,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
   const [turns, setTurns] = useState<Turn[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [showAllSamples, setShowAllSamples] = useState(false);
   const [hydrated, setHydrated] = useState(false);
   const [expandedStepsByTurn, setExpandedStepsByTurn] = useState<Record<number, boolean>>({});
   const inputRef = useRef<HTMLInputElement>(null);
@@ -503,12 +498,12 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
             placeholder={
               hasThread
                 ? "Ask a follow-up…"
-                : 'Ask about stockouts, excess cash, or supplier delays…'
+                : "Ask about stockouts, excess cash, or suppliers…"
             }
             className={cx(inputClass, "h-9 w-full pr-16 text-[13.5px]")}
             autoComplete="off"
           />
-          {question.length > 0 ? (
+          {question.length > ASK_QUESTION_MAX_CHARS * 0.8 ? (
             <span className="tabular-nums pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 text-[10.5px] text-ink-3">
               {question.length}/{ASK_QUESTION_MAX_CHARS}
             </span>
@@ -529,19 +524,29 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
           </button>
         )}
       </form>
-      <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Sample questions">
-        {SAMPLE_ASK_QUESTIONS.map((q) => (
+      {hasThread ? null : (
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-1 gap-y-1" aria-label="Sample questions">
+          {SAMPLE_ASK_QUESTIONS.filter((_, i) => showAllSamples || (PRIMARY_SAMPLE_INDEXES as readonly number[]).includes(i)).map((q) => (
+            <button
+              key={q}
+              type="button"
+              disabled={isBusy}
+              onClick={() => void submitQuestion(q, "pill")}
+              className="rounded-full px-2 py-0.5 text-left text-[12px] text-ink-3 transition-colors hover:bg-brand-soft hover:text-brand disabled:opacity-50"
+            >
+              {q}
+            </button>
+          ))}
           <button
-            key={q}
             type="button"
-            disabled={isBusy}
-            onClick={() => void submitQuestion(q, "pill")}
-            className="rounded-full border border-hairline bg-subtle/70 px-2.5 py-0.5 text-left text-[11.5px] text-ink-2 transition-colors hover:border-brand/40 hover:bg-brand-soft hover:text-brand disabled:opacity-50"
+            onClick={() => setShowAllSamples((v) => !v)}
+            aria-expanded={showAllSamples}
+            className="rounded-full px-2 py-0.5 text-[12px] font-medium text-brand hover:underline hover:underline-offset-2"
           >
-            {q}
+            {showAllSamples ? "Fewer" : `${SAMPLE_ASK_QUESTIONS.length - PRIMARY_SAMPLE_INDEXES.length} more`}
           </button>
-        ))}
-      </div>
+        </div>
+      )}
     </div>
   );
 
@@ -563,9 +568,7 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
         >
           <History size={12} aria-hidden />
           <span>History</span>
-          <span className="tabular-nums rounded-full bg-subtle px-1.5 py-px text-[10px] text-ink-3">
-            {conversations.length}
-          </span>
+          <span className="tabular-nums text-ink-3">{conversations.length}</span>
         </button>
 
         {historyOpen ? (
@@ -648,8 +651,8 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
       <section aria-labelledby="ask-heading" className="rounded-xl border border-hairline bg-card">
         <div className="flex flex-col gap-3 px-4 py-3.5 lg:flex-row lg:items-start lg:gap-6 lg:px-5">
           <div className="flex shrink-0 items-center justify-between gap-2 pt-1 lg:w-[180px] lg:flex-col lg:items-start">
-            <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[19px] font-semibold leading-tight text-ink">
-              <Sparkles size={14} aria-hidden className="text-brand" /> Ask the Data
+            <h2 id="ask-heading" className="font-display text-[19px] font-semibold leading-tight text-ink">
+              Ask the Data
             </h2>
             {historyPopover("left")}
           </div>
@@ -662,9 +665,9 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
   // Active thread state: answers flow above; composer moves naturally to the bottom.
   return (
     <section ref={sectionRef} aria-labelledby="ask-heading" className="rounded-xl border border-hairline bg-card">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-hairline bg-subtle/50 px-4 py-2.5 lg:px-5">
-        <h2 id="ask-heading" className="font-display flex items-center gap-1.5 text-[16px] font-semibold leading-tight text-ink">
-          <Sparkles size={13} aria-hidden className="text-brand" /> Ask the Data
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-t-xl border-b border-hairline px-4 py-2.5 lg:px-5">
+        <h2 id="ask-heading" className="font-display text-[16px] font-semibold leading-tight text-ink">
+          Ask the Data
         </h2>
         <div className="flex items-center gap-3">
           {historyPopover("right")}
@@ -694,18 +697,11 @@ export function AskPanel({ userId, onOpenSku }: { userId: string; onOpenSku: (sk
         aria-live="polite"
       >
         <div ref={threadContentRef} className="divide-y divide-hairline">
-          {turns.map((turn, index) => {
+          {turns.map((turn) => {
             const showSteps = expandedStepsByTurn[turn.id] ?? false;
             return (
-              <article key={turn.id} className="py-4" data-testid="ask-turn">
-                <div className="mb-2.5 flex items-baseline gap-2">
-                  <span className="tabular-nums shrink-0 font-mono text-[10.5px] text-ink-3">
-                    {String(index + 1).padStart(2, "0")}
-                  </span>
-                  <p className="text-[13px] text-ink-2">
-                    <span className="font-semibold text-ink">Q:</span> {turn.question}
-                  </p>
-                </div>
+              <article key={turn.id} className="py-5" data-testid="ask-turn">
+                <p className="mb-3 text-[13.5px] font-medium text-ink">{turn.question}</p>
 
                 {turn.status === "streaming" ? (
                   <StreamingTurnBody
@@ -764,20 +760,17 @@ function StreamingTurnBody({
 }) {
   return (
     <div className="space-y-2.5" aria-busy="true" aria-label="Computing answer">
-      <div className="inline-flex items-center gap-2 rounded-full border border-hairline bg-card px-2.5 py-1 text-[11.5px] text-ink-2">
+      <div className="inline-flex items-center gap-2 text-[12px] text-ink-2">
         <Loader2 size={12} aria-hidden className="animate-spin text-brand" />
         <span>{statusLabel}</span>
       </div>
 
       {traces.length > 0 ? (
-        <ul className="flex flex-wrap gap-1.5" aria-label="Completed tool checks">
+        <ul className="flex flex-wrap gap-x-3 gap-y-1 text-[11.5px] text-ink-3" aria-label="Completed tool checks">
           {traces.map((trace, i) => (
-            <li
-              key={`${trace.tool}-${i}`}
-              className="inline-flex items-center gap-1.5 rounded-md border border-hairline bg-card px-2 py-0.5 text-[11px] text-ink-2"
-            >
-              <Database size={10} aria-hidden className="text-brand" />
-              <span className="font-medium text-ink">{trace.label}</span>
+            <li key={`${trace.tool}-${i}`} className="inline-flex items-center gap-1">
+              <Database size={10} aria-hidden />
+              <span className="text-ink-2">{trace.label}</span>
               {trace.rowCount !== null && trace.rowCount !== undefined ? (
                 <span className="tabular-nums text-ink-3">· {trace.rowCount}</span>
               ) : null}
@@ -837,8 +830,7 @@ function AskResult({
     return (
       <div>
         <p className="text-[13.5px] text-ink-2">{response.message}</p>
-        <p className="eyebrow mt-3">Try one of these</p>
-        <ul className="mt-1 space-y-1">
+        <ul className="mt-2 space-y-1">
           {response.suggestedQuestions.map((q) => (
             <li key={q}>
               <button
@@ -855,7 +847,7 @@ function AskResult({
     );
   }
 
-  const source = sourceTagFor(response);
+  const source = sourceLabelFor(response);
   const traces = response.toolTrace ?? [];
   const hasSql = traces.some((trace) => Boolean(trace.sql));
   const hasNarrative = Boolean(response.narrative && response.narrative.trim().length > 0);
@@ -867,26 +859,14 @@ function AskResult({
       : `Reasoning (${response.reasoningSteps.length})`;
 
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        {hasNarrative ? (
-          <div className="min-w-0 flex-1">
-            <AskMarkdown content={response.narrative ?? ""} onOpenSku={onOpenSku} />
-          </div>
-        ) : (
-          <p className="font-display max-w-4xl text-[17px] font-semibold leading-snug text-ink">
-            {response.headline}
-          </p>
-        )}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Tag tone={source.tone} title="Answer source">
-            {source.label}
-          </Tag>
-          {response.intent !== "grounded_assistant" && response.intent !== "assistant_intro" ? (
-            <Tag mono>{response.intent}</Tag>
-          ) : null}
-        </div>
-      </div>
+    <div className="space-y-4">
+      {hasNarrative ? (
+        <AskMarkdown content={response.narrative ?? ""} onOpenSku={onOpenSku} />
+      ) : (
+        <p className="font-display max-w-4xl text-[17px] font-semibold leading-snug text-ink">
+          {response.headline}
+        </p>
+      )}
 
       {response.providerNote ? (
         <p className="text-[11.5px] italic text-warning">{response.providerNote}</p>
@@ -906,12 +886,12 @@ function AskResult({
           )}
         >
           {response.summaryMetrics.map((m) => (
-            <div key={m.label} className="bg-card px-3 py-2">
-              <dt className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-ink-3">
+            <div key={m.label} className="bg-card px-3 py-2.5">
+              <dt className="text-[11px] font-semibold uppercase tracking-[0.06em] text-ink-3">
                 {m.label}
               </dt>
-              <dd className="tabular-nums text-[16px] font-semibold text-ink">{m.value}</dd>
-              {m.note ? <dd className="text-[10.5px] text-ink-3">{m.note}</dd> : null}
+              <dd className="tabular-nums mt-0.5 text-[17px] font-semibold text-ink">{m.value}</dd>
+              {m.note ? <dd className="text-[11px] text-ink-3">{m.note}</dd> : null}
             </div>
           ))}
         </dl>
@@ -937,11 +917,7 @@ function AskResult({
         {showSteps ? (
           <div className="mt-2 space-y-2 border-l border-hairline pl-3">
             {response.appliedFilters.length > 0 ? (
-              <div className="flex flex-wrap gap-1">
-                {response.appliedFilters.map((f) => (
-                  <Tag key={f}>{f}</Tag>
-                ))}
-              </div>
+              <p className="text-[11.5px] text-ink-3">Filters: {response.appliedFilters.join(" · ")}</p>
             ) : null}
 
             {traces.length > 0 ? (
@@ -956,9 +932,9 @@ function AskResult({
                         <span className="font-semibold text-ink">{trace.label}</span>
                         <span className="font-mono text-[10.5px] text-ink-3">{trace.tool}</span>
                         {trace.sql ? (
-                          <Tag tone="healthy" title="Executed as meridian_ai_reader inside a READ ONLY transaction with tenant RLS">
+                          <span className="text-[10.5px] text-healthy" title="Executed as meridian_ai_reader inside a READ ONLY transaction with tenant RLS">
                             read-only · RLS
-                          </Tag>
+                          </span>
                         ) : null}
                       </div>
                       <div className="tabular-nums flex items-center gap-2 font-mono text-[10.5px] text-ink-3">
@@ -998,7 +974,8 @@ function AskResult({
               </ul>
             ) : null}
             <p className="tabular-nums font-mono text-[10px] text-ink-3">
-              {response.requestId} · as of {formatShortDate(response.asOfDate)}
+              {source}
+              {response.intent !== "grounded_assistant" && response.intent !== "assistant_intro" ? ` · ${response.intent}` : ""} · {response.requestId} · as of {formatShortDate(response.asOfDate)}
             </p>
           </div>
         ) : null}
@@ -1075,14 +1052,14 @@ function AskTable({
       <div className="overflow-x-auto rounded-lg border border-hairline bg-card">
         <table className="tabular-nums w-full min-w-[560px] text-[12.5px]">
           <caption className="sr-only">Underlying data rows for this answer</caption>
-          <thead className="bg-subtle text-[10.5px] uppercase tracking-[0.05em] text-ink-3">
+          <thead className="border-b border-hairline text-[11px] uppercase tracking-[0.05em] text-ink-3">
             <tr>
               {response.columns.map((c) => (
                 <th
                   key={c.key}
                   scope="col"
                   className={cx(
-                    "px-2.5 py-1.5 font-semibold",
+                    "px-3 py-2 font-semibold",
                     c.align === "right" ? "text-right" : "text-left",
                   )}
                 >
@@ -1095,7 +1072,7 @@ function AskTable({
             {response.rows.map((row) => {
               const sku = citationSku(row);
               return (
-                <tr key={row.rowId} className="border-t border-hairline">
+                <tr key={row.rowId} className="border-t border-hairline first:border-t-0">
                   {response.columns.map((c) => {
                     const text = renderCell(c, row.cells[c.key]);
                     const isCite = c.key === citeKey;
@@ -1105,7 +1082,7 @@ function AskTable({
                       <td
                         key={c.key}
                         className={cx(
-                          "px-2.5 py-1.5",
+                          "px-3 py-2",
                           c.align === "right" ? "text-right" : "text-left",
                           (c.key === "sku" || c.key === "supplier_code") && "font-mono text-[11.5px]",
                         )}

@@ -95,10 +95,10 @@ export function BalanceForecastChart({ points, firstDeficitDay, simulated, simul
           ))}
         </div>
         <ul className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-ink-3" aria-label="Legend">
-          <li className="flex items-center gap-1.5"><span aria-hidden className="h-[2px] w-4 bg-brand" />Projected closing B(t)</li>
+          <li className="flex items-center gap-1.5"><span aria-hidden className="h-[2px] w-4 bg-brand" />Projected</li>
           {simulated ? <li className="flex items-center gap-1.5"><span aria-hidden className="h-0 w-4 border-t-2 border-dashed border-warning" />Simulated</li> : null}
           <li className="flex items-center gap-1.5"><span aria-hidden className="h-0 w-4 border-t border-dashed border-ink-3" />Safety stock</li>
-          <li className="flex items-center gap-1.5"><span aria-hidden className="h-2 w-2 rotate-45 bg-healthy" />Credible receipt</li>
+          <li className="flex items-center gap-1.5"><span aria-hidden className="h-2 w-2 rotate-45 bg-healthy" />Receipt</li>
           <li className="flex items-center gap-1.5"><span aria-hidden className="h-2.5 w-2.5 bg-critical/20" />Deficit</li>
         </ul>
       </div>
@@ -214,7 +214,7 @@ export function BalanceForecastChart({ points, firstDeficitDay, simulated, simul
                 <Readout label={activeSim ? "Closing (sim)" : "Closing"} value={`${formatUnits(activePoint.closingUnits)}${activeSim ? ` (${formatUnits(activeSim.closingUnits)})` : ""} u`} tone={activePoint.isDeficit ? "critical" : undefined} />
               </>
             ) : (
-              <p className="col-span-full self-center text-ink-3">Hover, tap, or focus the chart and use ← → to inspect each day.</p>
+              <p className="col-span-full self-center text-ink-3">Hover or use ← → to inspect a day.</p>
             )}
           </div>
         </div>
@@ -228,7 +228,7 @@ export function BalanceForecastChart({ points, firstDeficitDay, simulated, simul
 function Readout({ label, value, tone }: { label: string; value: string; tone?: "critical" }) {
   return (
     <div>
-      <div className="text-[10px] uppercase tracking-[0.06em] text-ink-3">{label}</div>
+      <div className="text-[11px] text-ink-3">{label}</div>
       <div className={cx("font-semibold", tone === "critical" ? "text-critical" : "text-ink")}>{value}</div>
     </div>
   );
@@ -239,7 +239,7 @@ function DailyTable({ points, simulated }: { points: readonly DailyBalancePointD
     <div className="max-h-[320px] overflow-auto rounded-lg border border-hairline" tabIndex={0} role="region" aria-label="Daily projected balance table">
       <table className="tabular-nums w-full min-w-[640px] text-[12px]">
         <caption className="sr-only">Daily projected balance with receipts and channel forecast</caption>
-        <thead className="sticky top-0 bg-subtle text-[10.5px] uppercase tracking-[0.05em] text-ink-3">
+        <thead className="sticky top-0 bg-subtle text-[11px] uppercase tracking-[0.05em] text-ink-3">
           <tr>
             <th scope="col" className="px-2 py-1.5 text-left font-semibold">Day</th>
             <th scope="col" className="px-2 py-1.5 text-left font-semibold">Date</th>
