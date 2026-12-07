@@ -154,11 +154,12 @@ export async function releaseRateLimitHit(
   sql: Sql = getAccessSql(),
   windowStart?: string,
 ): Promise<void> {
+  // Compare as exact microsecond text so client-side JS Date parsing never truncates sub-ms precision.
   await sql`
     UPDATE public.rate_buckets
     SET hit_count = GREATEST(0, hit_count - 1), updated_at = now()
     WHERE bucket_key = ${bucketKey}
-      AND (${windowStart ?? null}::timestamptz IS NULL OR window_start = ${windowStart ?? null}::timestamptz)
+      AND (${windowStart ?? null}::text IS NULL OR window_start::text = ${windowStart ?? null}::text)
   `;
 }
 

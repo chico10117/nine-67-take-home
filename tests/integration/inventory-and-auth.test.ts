@@ -403,6 +403,17 @@ describe("protected evidence handlers and runtime grants", () => {
       // Denied 429 must NOT increment hit_count past 5 (prevents distorted refunds).
       expect(bucket?.hit_count).toBe(5);
 
+      // Repeated successful logins from one IP must refund their exact microsecond window slot (no self-lockout).
+      const okIp = `2001:db8:ok::${randomUUID().slice(0, 4)}`;
+      cleanupKeys.push(hashBucketIdentifier("login:ip", okIp));
+      for (let i = 0; i < 6; i++) {
+        checkStatus(await login(postFrom(okIp, { email: credentials.email, password: credentials.password })), 200);
+      }
+      const [okBucket] = await getRuntimeSql()<{ hit_count: number }[]>`
+        SELECT hit_count FROM rate_buckets WHERE bucket_key = ${hashBucketIdentifier("login:ip", okIp)}
+      `;
+      expect(okBucket?.hit_count).toBe(0);
+
       // Independent IP limit of 5 across 6 distinct accounts.
       for (let i = 0; i < 5; i++) {
         checkStatus(await login(postFrom(ipLimitIp, { email: ipEmails[i]!, password: rateFailurePassword })), 401);
