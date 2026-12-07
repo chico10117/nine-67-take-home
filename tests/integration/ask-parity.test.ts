@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { closeDbPools, getAiReadonlySql, getErrorCode, getMigrationSql, loadLocalEnv } from "@db/client";
+import { closeDbPools, getAiReadonlySql, getErrorCode, getMigrationSql, getRuntimeSql, loadLocalEnv } from "@db/client";
 import { closeAccessSql } from "@/access";
 import { AskResponseDtoSchema, AskStreamEventSchema, SAMPLE_ASK_QUESTIONS, SnapshotSummaryDtoSchema, SuppliersResponseDtoSchema } from "@/contracts";
 import { executeSandboxedReadonlySql } from "@/inventory";
@@ -352,5 +352,73 @@ describe("Ask the Data live Postgres parity, privacy, and rate limiting", () => 
 
     const blocked = await executeSandboxedReadonlySql(tenantId, "SELECT email, password_hash FROM users", aiSql);
     expect(blocked.ok).toBe(false);
+
+    // SQL-executing built-in (ts_stat) is blocked statically so app.tenant_id cannot be mutated.
+    const tsStatBlocked = await executeSandboxedReadonlySql(
+      tenantId,
+      "SELECT * FROM ts_stat('SELECT set_config(''app.tenant_id'', ''00000000-0000-4000-8000-000000000099'', true)::text')",
+      aiSql,
+    );
+    expect(tsStatBlocked.ok).toBe(false);
+
+    // Misconfigured pool pointing at meridian_app MUST be rejected by current_user verification.
+    const wrongRole = await executeSandboxedReadonlySql(tenantId, "SELECT sku FROM products LIMIT 1", getRuntimeSql());
+    expect(wrongRole.ok).toBe(false);
+    if (!wrongRole.ok) expect(wrongRole.hint).toBe("misconfigured reader role");
+
+    // Pre-decode row byte cap (8 KB) rejects oversized concatenated rows before decoding.
+    const smallRow = await executeSandboxedReadonlySql(
+      tenantId,
+      "SELECT sku || ':' || name AS label FROM products ORDER BY sku LIMIT 1",
+      aiSql,
+    );
+    expect(smallRow.ok).toBe(true);
+    const hugeRow = await executeSandboxedReadonlySql(
+      tenantId,
+      "WITH a AS (SELECT '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' AS s), b AS (SELECT s||s||s||s||s||s||s||s AS s FROM a), c AS (SELECT s||s||s||s||s||s||s||s AS s FROM b) SELECT s||s||s||s AS big FROM c",
+      aiSql,
+    );
+    expect(hugeRow.ok).toBe(false);
+    if (!hugeRow.ok) expect(hugeRow.hint).toContain("8192 bytes");
+
+    // Real two-tenant RLS isolation probe through meridian_ai_reader (canary deleted in finally).
+    const otherSlug = `canary-rls-${Date.now()}`;
+    const [otherTenant] = await mig<{ id: string }[]>`
+      INSERT INTO public.tenants (slug, name) VALUES (${otherSlug}, 'Canary Tenant B') RETURNING id
+    `;
+    const otherTenantId = otherTenant?.id ?? "";
+    expect(otherTenantId.length).toBeGreaterThan(0);
+    try {
+      await mig`
+        INSERT INTO public.products (
+          tenant_id, sku, name, description, category, standard_cost_cents,
+          default_retail_net_price_cents, default_retail_variable_cost_cents,
+          default_dtc_net_price_cents, default_dtc_variable_cost_cents
+        ) VALUES (
+          ${otherTenantId}, 'SKU-TENANT-B-CANARY', 'Canary Item', 'Isolated row', 'kitchen_cookware',
+          1000, 2000, 100, 3000, 200
+        )
+      `;
+      const tenantASees = await executeSandboxedReadonlySql(
+        tenantId,
+        "SELECT sku FROM products WHERE sku = 'SKU-TENANT-B-CANARY'",
+        aiSql,
+      );
+      expect(tenantASees.ok).toBe(true);
+      if (tenantASees.ok) expect(tenantASees.rowCount).toBe(0);
+
+      const tenantBSees = await executeSandboxedReadonlySql(
+        otherTenantId,
+        "SELECT sku FROM products ORDER BY sku",
+        aiSql,
+      );
+      expect(tenantBSees.ok).toBe(true);
+      if (tenantBSees.ok) {
+        expect(tenantBSees.rowCount).toBe(1);
+        expect(tenantBSees.rows[0]?.sku).toBe("SKU-TENANT-B-CANARY");
+      }
+    } finally {
+      await mig`DELETE FROM public.tenants WHERE id = ${otherTenantId}`;
+    }
   });
 });

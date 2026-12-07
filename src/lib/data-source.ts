@@ -114,6 +114,7 @@ interface RequestOptions {
   body?: unknown;
   /** Disable the automatic `/login` redirect (used by the sign-in form itself). */
   redirectOn401?: boolean;
+  signal?: AbortSignal;
 }
 
 async function request<S extends z.ZodTypeAny>(path: string, schema: S, options: RequestOptions = {}): Promise<z.infer<S>> {
@@ -126,8 +127,10 @@ async function request<S extends z.ZodTypeAny>(path: string, schema: S, options:
       cache: "no-store",
       headers: method === "POST" ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" },
       ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+      ...(options.signal ? { signal: options.signal } : {}),
     });
-  } catch {
+  } catch (error: unknown) {
+    if (isAbortError(error) || options.signal?.aborted) throw error;
     throw new ApiError(0, "NETWORK_ERROR", "Network error — check your connection and retry.", null, null);
   }
 
@@ -208,13 +211,14 @@ export function getSuppliers(): Promise<SuppliersResponseDto> {
 export interface AskOptions {
   readonly history?: readonly AskHistoryMessage[];
   readonly mode?: AskMode;
+  readonly signal?: AbortSignal;
 }
 
 export function askData(question: string, options: AskOptions = {}): Promise<AskResponseDto> {
   const body: Record<string, unknown> = { question: question.trim().slice(0, ASK_QUESTION_MAX_CHARS) };
   if (options.history && options.history.length > 0) body.history = options.history;
   if (options.mode) body.mode = options.mode;
-  return request("/api/ask", AskResponseDtoSchema, { method: "POST", body });
+  return request("/api/ask", AskResponseDtoSchema, { method: "POST", body, signal: options.signal });
 }
 
 export interface AskStreamOptions extends AskOptions {

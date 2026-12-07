@@ -47,29 +47,66 @@ async function configureRuntimeRole(tx: TransactionSql): Promise<void> {
   }
 }
 
-const AI_READER_ATTRIBUTES = "LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT NOREPLICATION";
-
 /**
  * Creates/configures `meridian_ai_reader` for the grounded assistant's sandboxed SQL tool.
  * Never a member of `meridian_app`; grants + per-tenant RLS live in `roles.sql`.
- * Managed Postgres without CREATEROLE degrades gracefully: the AI SQL tool simply stays disabled.
+ *
+ * PostgreSQL 17 restricts `ALTER ROLE ... NOSUPERUSER / NOBYPASSRLS / NOREPLICATION` for
+ * non-superuser managed roles (e.g. Supabase `postgres`). We inspect existing attributes first,
+ * fail hard if an existing `meridian_ai_reader` carries elevated flags, and only alter the
+ * non-superuser attributes that need adjustment.
  */
 async function configureAiReaderRole(tx: TransactionSql): Promise<void> {
-  try {
-    await tx.savepoint(async (sp) => {
-      const [role] = await sp<{ rolname: string }[]>`
-        SELECT rolname FROM pg_roles WHERE rolname = 'meridian_ai_reader'
-      `;
-      await sp.unsafe(
-        role
-          ? `ALTER ROLE meridian_ai_reader ${AI_READER_ATTRIBUTES}`
-          : `CREATE ROLE meridian_ai_reader ${AI_READER_ATTRIBUTES} CONNECTION LIMIT 10`,
+  const [existing] = await tx<{
+    rolcanlogin: boolean;
+    rolsuper: boolean;
+    rolcreaterole: boolean;
+    rolcreatedb: boolean;
+    rolbypassrls: boolean;
+    rolinherit: boolean;
+    rolreplication: boolean;
+  }[]>`
+    SELECT rolcanlogin, rolsuper, rolcreaterole, rolcreatedb, rolbypassrls, rolinherit, rolreplication
+    FROM pg_roles
+    WHERE rolname = 'meridian_ai_reader'
+  `;
+
+  if (existing) {
+    if (existing.rolsuper || existing.rolbypassrls || existing.rolreplication) {
+      throw new DbCommandError(
+        "Existing role meridian_ai_reader has elevated privileges (SUPERUSER/BYPASSRLS/REPLICATION). Drop or strip it before migrating.",
       );
-    });
-  } catch (error) {
-    if (getErrorCode(error) !== "42501") throw error;
-    console.warn("The migration role cannot create/alter meridian_ai_reader. The AI read-only SQL tool stays disabled.");
-    return;
+    }
+    const alters: string[] = [];
+    if (!existing.rolcanlogin) alters.push("LOGIN");
+    if (existing.rolcreatedb) alters.push("NOCREATEDB");
+    if (existing.rolcreaterole) alters.push("NOCREATEROLE");
+    if (existing.rolinherit) alters.push("NOINHERIT");
+    if (alters.length > 0) {
+      try {
+        await tx.savepoint(async (sp) => {
+          await sp.unsafe(`ALTER ROLE meridian_ai_reader ${alters.join(" ")}`);
+        });
+      } catch (error) {
+        if (getErrorCode(error) !== "42501") throw error;
+        throw new DbCommandError(
+          `Existing role meridian_ai_reader requires (${alters.join(", ")}) and the migration role lacks permission to alter it.`,
+        );
+      }
+    }
+  } else {
+    try {
+      await tx.savepoint(async (sp) => {
+        // Non-superuser CREATE ROLE defaults to NOSUPERUSER, NOBYPASSRLS, NOREPLICATION on PG 16/17.
+        await sp.unsafe(
+          "CREATE ROLE meridian_ai_reader LOGIN NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT 10",
+        );
+      });
+    } catch (error) {
+      if (getErrorCode(error) !== "42501") throw error;
+      console.warn("The migration role cannot create meridian_ai_reader. The AI read-only SQL tool stays disabled.");
+      return;
+    }
   }
 
   // Defense in depth: default every session of this role to read-only with short timeouts.

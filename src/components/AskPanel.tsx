@@ -168,7 +168,7 @@ export function AskPanel({ onOpenSku }: { onOpenSku: (sku: string) => void }) {
 
     try {
       const response = usePillFastPath
-        ? await askData(bounded, { mode: "sample_pill" })
+        ? await askData(bounded, { mode: "sample_pill", signal: controller.signal })
         : await askDataStream(bounded, {
             history,
             mode,
@@ -717,9 +717,17 @@ function AskTable({
   return (
     <div>
       <p className="tabular-nums mb-1 text-[11.5px] text-ink-3" data-testid="ask-total">
-        <span data-testid="ask-total-count">{response.totalMatchCount}</span> total match
-        {response.totalMatchCount === 1 ? "" : "es"}
-        {truncated ? ` · showing first ${response.returnedCount}` : ""}
+        {response.totalIsTruncated ? (
+          <>
+            Showing first <span data-testid="ask-total-count">{response.returnedCount}</span> rows (more match — narrow or aggregate query)
+          </>
+        ) : (
+          <>
+            <span data-testid="ask-total-count">{response.totalMatchCount}</span> total match
+            {response.totalMatchCount === 1 ? "" : "es"}
+            {truncated ? ` · showing first ${response.returnedCount}` : ""}
+          </>
+        )}
         {hasCitation ? " · click a citation to drill in" : ""}
       </p>
       <div className="overflow-x-auto rounded-[3px] border border-hairline bg-card">

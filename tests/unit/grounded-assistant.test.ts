@@ -9,7 +9,7 @@ import {
 } from "@/inventory/readonly-sql";
 import { runGroundedAssistant } from "@/questions/assistant";
 import { answerQuestion } from "@/questions/service";
-import { aggregateInventory, allocateReorderBudget, buildToolRegistry, sqlEvidence } from "@/questions/tools";
+import { aggregateInventory, allocateReorderBudget, buildToolRegistry, capToolOutput, sqlEvidence } from "@/questions/tools";
 import type { AskDataPort } from "@/questions/types";
 
 function sseResponse(frames: readonly unknown[]): Response {
@@ -80,6 +80,9 @@ describe("validateReadonlySql — adversarial static sandbox", () => {
        )
        SELECT month, channel, revenue_cents FROM monthly ORDER BY month DESC, channel`,
       "SELECT p.sku, s.supplier_code FROM public.products p JOIN public.v_open_po_lines s ON s.sku = p.sku LIMIT 20",
+      "SELECT to_char(date_trunc('month', sale_date), 'Mon YYYY') AS month, SUM(net_revenue_cents) FILTER (WHERE channel = 'retail') AS retail_cents, EXTRACT(DOW FROM sale_date) AS dow FROM daily_sales_channel GROUP BY 1, 3 ORDER BY 1 DESC",
+      "SELECT sku, ROW_NUMBER() OVER (PARTITION BY category ORDER BY standard_cost_cents DESC) AS rnk, CAST(standard_cost_cents AS numeric(12, 2)) / 100.0 AS cost_usd FROM products LIMIT 10",
+      "SELECT sku, TRIM(BOTH ' ' FROM name) AS clean_name FROM products LIMIT 5",
     ];
     for (const sql of allowed) {
       const res = validateReadonlySql(sql);
@@ -151,6 +154,29 @@ describe("validateReadonlySql — adversarial static sandbox", () => {
       "SELECT * FROM pg_temp.sneaky",
       "SELECT * FROM other_schema.products",
       "SELECT * FROM db.other.products",
+      // Positive-allowlist blocks SQL-executing built-ins, unqualified catalogs, comma-joins, DoS expanders, and JSONB blobs
+      "SELECT * FROM ts_stat('SELECT set_config(''app.tenant_id'', ''00000000-0000-0000-0000-000000000001'', true)::text')",
+      "SELECT ts_stat('SELECT ''a''::tsvector')",
+      "SELECT query_to_xml_and_xmlschema('SELECT 1', true, true, '')",
+      "SELECT table_to_xml('products', true, true, '')",
+      "SELECT relname FROM pg_class LIMIT 5",
+      "SELECT proname FROM pg_proc LIMIT 5",
+      "SELECT p.sku, c.relname FROM products p, pg_class c LIMIT 5",
+      "SELECT p.sku FROM products p, users u LIMIT 5",
+      "WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 10) SELECT n FROM r",
+      "SELECT * FROM products p, LATERAL (SELECT 1) x",
+      "WITH x AS (TABLE products) SELECT * FROM x",
+      "SELECT string_agg(description, ',') FROM products",
+      "SELECT array_agg(sku) FROM products",
+      "SELECT jsonb_agg(sku) FROM products",
+      "SELECT repeat('a', 1000000) FROM products LIMIT 1",
+      "SELECT * FROM generate_series(1, 1000000)",
+      "SELECT detail_json FROM sku_metrics LIMIT 1",
+      "SELECT summary_json FROM planning_snapshots LIMIT 1",
+      "SELECT 'users'::regclass",
+      "SELECT public.lower(sku) FROM products LIMIT 1",
+      'SELECT "count"(*) FROM products',
+      "SELECT X'6162' FROM products LIMIT 1",
     ];
     for (const sql of rejected) {
       expect(validateReadonlySql(sql).ok, sql).toBe(false);
@@ -455,5 +481,142 @@ describe("runGroundedAssistant — streaming Responses API loop", () => {
       expect(res.response.columns).toEqual([]);
       expect(res.response.rows).toEqual([]);
     }
+  });
+
+  it("rejects truncated SSE (response.incomplete), silent EOF, and incomplete JSON responses", async () => {
+    const cases: typeof fetch[] = [
+      async () => sseResponse([
+        { type: "response.output_text.delta", delta: "**Partial cut-off sentence" },
+        { type: "response.incomplete", response: { status: "incomplete", output: [] } },
+      ]),
+      async () => sseResponse([
+        { type: "response.output_text.delta", delta: "**Dropped before completed event" },
+      ]),
+      async () => new Response(
+        JSON.stringify({
+          status: "incomplete",
+          output: [{ type: "message", content: [{ type: "output_text", text: "**Partial JSON" }] }],
+        }),
+        { status: 200 },
+      ),
+    ];
+    for (let i = 0; i < cases.length; i += 1) {
+      const res = await runGroundedAssistant({
+        tenantId: "tenant-1",
+        requestId: `req_inc_${i}`,
+        question: "who are you?",
+        snapshot: FIXTURE_SNAPSHOT_SUMMARY,
+        dataPort: makePort(),
+        env: { ...process.env, OPENAI_API_KEY: "sk-test" },
+        fetchFn: cases[i],
+        onEvent: i < 2 ? () => {} : undefined,
+      });
+      expect(res.ok, `case ${i}`).toBe(false);
+      if (!res.ok) expect(res.reason).toBe("invalid_response");
+    }
+  });
+
+  it("rejects fabricated dollar figures on 0-tool turns, while allowing static $80M or history figures", async () => {
+    const fabricated = await runGroundedAssistant({
+      tenantId: "tenant-1",
+      requestId: "req_fab",
+      question: "How much exposure do we have?",
+      snapshot: FIXTURE_SNAPSHOT_SUMMARY,
+      dataPort: makePort(),
+      env: { ...process.env, OPENAI_API_KEY: "sk-test" },
+      fetchFn: async () => new Response(
+        JSON.stringify({
+          status: "completed",
+          output: [{ type: "message", content: [{ type: "output_text", text: "**Exposure is $987,654 today.**" }] }],
+        }),
+        { status: 200 },
+      ),
+    });
+    expect(fabricated.ok).toBe(false);
+
+    const staticOk = await runGroundedAssistant({
+      tenantId: "tenant-1",
+      requestId: "req_80m",
+      question: "who are you?",
+      snapshot: FIXTURE_SNAPSHOT_SUMMARY,
+      dataPort: makePort(),
+      env: { ...process.env, OPENAI_API_KEY: "sk-test" },
+      fetchFn: async () => new Response(
+        JSON.stringify({
+          status: "completed",
+          output: [{ type: "message", content: [{ type: "output_text", text: "**I am the analyst for this $80M home goods brand.**" }] }],
+        }),
+        { status: 200 },
+      ),
+    });
+    expect(staticOk.ok).toBe(true);
+    if (staticOk.ok && staticOk.response.status === "answered") {
+      expect(staticOk.response.assumptions[0]).toContain("no database rows were queried");
+    }
+  });
+
+  it("pairs excess parallel function calls beyond the 5-tool limit with tool_budget_reached outputs and marks truncated SQL", async () => {
+    const requests: Array<Record<string, unknown>> = [];
+    let round = 0;
+    const fetchFn = vi.fn<typeof fetch>(async (_url, init) => {
+      requests.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      round += 1;
+      if (round === 1) {
+        return new Response(
+          JSON.stringify({
+            status: "completed",
+            output: Array.from({ length: 6 }, (_, idx) => ({
+              type: "function_call",
+              call_id: `batch_${idx + 1}`,
+              name: idx === 0 ? "run_readonly_sql" : "get_snapshot_overview",
+              arguments: idx === 0 ? JSON.stringify({ purpose: "sample", sql: "SELECT sku FROM products" }) : "{}",
+            })),
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          status: "completed",
+          output: [{ type: "message", content: [{ type: "output_text", text: "**Done with first 5 calls.**" }] }],
+        }),
+        { status: 200 },
+      );
+    });
+    const res = await runGroundedAssistant({
+      tenantId: "tenant-1",
+      requestId: "req_batch",
+      question: "Check everything",
+      snapshot: FIXTURE_SNAPSHOT_SUMMARY,
+      dataPort: makePort({
+        runReadonlySql: async () => ({
+          ok: true,
+          sql: "SELECT sku FROM products",
+          columns: ["sku"],
+          rows: [{ sku: "SKU-DTC-HERO" }],
+          rowCount: 1,
+          truncated: true,
+          durationMs: 5,
+        }),
+      }),
+      env: { ...process.env, OPENAI_API_KEY: "sk-test" },
+      fetchFn,
+    });
+    expect(res.ok).toBe(true);
+    const r2Input = requests[1]?.input as Array<Record<string, unknown>>;
+    const outputs = r2Input.filter((item) => item.type === "function_call_output");
+    expect(outputs).toHaveLength(6);
+    expect(String(outputs[5]?.output)).toContain("tool_budget_reached");
+    if (res.ok && res.response.status === "answered") {
+      expect(res.toolCount).toBe(5);
+      expect(res.response.totalIsTruncated).toBe(true);
+    }
+  });
+
+  it("caps capToolOutput strictly by UTF-8 byte length on multibyte and quote-heavy payloads", () => {
+    const payload = { text: '🔥"quoted"€'.repeat(5_000) };
+    const capped = capToolOutput(payload, 1_024);
+    expect(Buffer.byteLength(capped, "utf8")).toBeLessThanOrEqual(1_024);
+    expect(() => JSON.parse(capped)).not.toThrow();
   });
 });

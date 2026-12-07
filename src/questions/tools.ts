@@ -47,6 +47,7 @@ export interface EvidenceTable {
   readonly columns: AskColumn[];
   readonly rows: AskRow[];
   readonly totalMatchCount: number;
+  readonly totalIsTruncated?: boolean;
   readonly summaryMetrics: AskMetric[];
   readonly appliedFilters: string[];
 }
@@ -120,15 +121,33 @@ function invalidArgs(error: z.ZodError): ToolOutcome {
   return { output: { error: "invalid_arguments", issues }, summary: "Rejected invalid tool arguments", rowCount: null };
 }
 
-/** Caps a tool output at ~16 KB by halving its largest array until the JSON fits. */
-export function capToolOutput(output: unknown, maxChars = TOOL_OUTPUT_MAX_CHARS): string {
+function utf8Bytes(text: string): number {
+  return Buffer.byteLength(text, "utf8");
+}
+
+function truncatedPreviewJson(raw: string, maxBytes: number): string {
+  const envelope = '{"truncatedForContext":true,"preview":""}';
+  const budget = Math.max(0, maxBytes - utf8Bytes(envelope));
+  let lo = 0;
+  let hi = Math.min(raw.length, budget);
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    const candidate = JSON.stringify({ truncatedForContext: true, preview: raw.slice(0, mid) });
+    if (utf8Bytes(candidate) <= maxBytes) lo = mid;
+    else hi = mid - 1;
+  }
+  return JSON.stringify({ truncatedForContext: true, preview: raw.slice(0, lo) });
+}
+
+/** Caps a tool output strictly at `maxBytes` UTF-8 bytes by halving its largest array until the JSON fits. */
+export function capToolOutput(output: unknown, maxBytes = TOOL_OUTPUT_MAX_CHARS): string {
   let json = JSON.stringify(output);
-  if (json.length <= maxChars) return json;
+  if (utf8Bytes(json) <= maxBytes) return json;
   if (typeof output !== "object" || output === null || Array.isArray(output)) {
-    return JSON.stringify({ truncatedForContext: true, preview: json.slice(0, Math.max(0, maxChars - 200)) });
+    return truncatedPreviewJson(json, maxBytes);
   }
   const copy: Record<string, unknown> = { ...(output as Record<string, unknown>), truncatedForContext: true };
-  for (let guard = 0; guard < 24 && json.length > maxChars; guard += 1) {
+  for (let guard = 0; guard < 24 && utf8Bytes(json) > maxBytes; guard += 1) {
     let largestKey: string | null = null;
     let largestLength = 1;
     for (const [key, value] of Object.entries(copy)) {
@@ -142,8 +161,8 @@ export function capToolOutput(output: unknown, maxChars = TOOL_OUTPUT_MAX_CHARS)
     copy[largestKey] = array.slice(0, Math.max(1, Math.floor(array.length / 2)));
     json = JSON.stringify(copy);
   }
-  if (json.length > maxChars) {
-    return JSON.stringify({ truncatedForContext: true, preview: json.slice(0, Math.max(0, maxChars - 200)) });
+  if (utf8Bytes(json) > maxBytes) {
+    return truncatedPreviewJson(json, maxBytes);
   }
   return json;
 }
@@ -787,16 +806,17 @@ async function getSuppliersTool(args: unknown, ctx: ToolContext): Promise<ToolOu
     return y.overdueExposure30dCents - x.overdueExposure30dCents || y.overduePoLinesCount - x.overduePoLinesCount
       || x.supplierCode.localeCompare(y.supplierCode);
   });
-  const dedupedOverdueExposure = data.totalOverdueExposure30dCents
-    ?? suppliers.reduce((sum, supplier) => sum + supplier.overdueExposure30dCents, 0);
+  const dedupedOverdueExposure = data.totalOverdueExposure30dCents ?? null;
   const detailed = Boolean(a.supplierCode);
   return {
     output: {
       totalSuppliers: data.totalSuppliers,
       suppliersWithOverdue: data.suppliersWithOverdue,
       totalOverdueLines: data.totalOverdueLines,
-      totalOverdueExposure30dDeduplicated: usd(dedupedOverdueExposure),
-      note: "Per-supplier overdue exposure can double count SKUs shared by suppliers; use the deduplicated total for the portfolio.",
+      ...(dedupedOverdueExposure !== null
+        ? { totalOverdueExposure30dDeduplicated: usd(dedupedOverdueExposure) }
+        : {}),
+      note: "Per-supplier overdue exposure can double count SKUs shared by suppliers; use the deduplicated portfolio total when provided.",
       returned: suppliers.length,
       suppliers: suppliers.map((supplier) => ({
         supplierCode: supplier.supplierCode,
@@ -830,7 +850,9 @@ async function getSuppliersTool(args: unknown, ctx: ToolContext): Promise<ToolOu
           : {}),
       })),
     },
-    summary: `${plural(suppliers.length, "supplier")} · ${data.suppliersWithOverdue} with overdue POs · ${usd(dedupedOverdueExposure)} deduplicated overdue exposure`,
+    summary: dedupedOverdueExposure !== null
+      ? `${plural(suppliers.length, "supplier")} · ${data.suppliersWithOverdue} with overdue POs · ${usd(dedupedOverdueExposure)} deduplicated overdue exposure`
+      : `${plural(suppliers.length, "supplier")} · ${data.suppliersWithOverdue} with overdue POs`,
     rowCount: suppliers.length,
     evidence: {
       columns: [
@@ -867,7 +889,9 @@ async function getSuppliersTool(args: unknown, ctx: ToolContext): Promise<ToolOu
       summaryMetrics: [
         { label: "Suppliers w/ Overdue POs", value: `${data.suppliersWithOverdue} of ${data.totalSuppliers}` },
         { label: "Overdue PO Lines", value: String(data.totalOverdueLines) },
-        { label: "Overdue 30d Exposure", value: usd(dedupedOverdueExposure), note: "Deduplicated across SKUs" },
+        ...(dedupedOverdueExposure !== null
+          ? [{ label: "Overdue 30d Exposure", value: usd(dedupedOverdueExposure), note: "Deduplicated across SKUs" }]
+          : []),
       ],
     },
   };
@@ -1313,7 +1337,7 @@ export const READONLY_SQL_SCHEMA_DOC = [
   "planning_snapshots(id, as_of_date, policy_version, is_current)",
   "sku_metrics(snapshot_id, product_id, sku, category, primary_supplier_code, primary_channel, priority_score, primary_reason, recommended_action, recommended_qty_units, recommended_supplier_code, first_deficit_day, days_of_supply, available_units, exposure_30d_cents, excess_units, excess_value_cents, oldest_days_late, late_units) — ALWAYS join planning_snapshots ps ON ps.id = sku_metrics.snapshot_id AND ps.is_current = true",
   "v_open_po_lines(po_line_id, sku, po_number, order_date, supplier_code, supplier_name, ordered_units, received_units, remaining_units, unit_cost_cents, original_promise_date, confirmed_eta_date, is_cancellable, status)",
-  "Rules: one SELECT/WITH statement, no comments/semicolons/DDL/DML, ≤1500 chars, max 50 rows returned, 3s timeout. Aggregate in SQL and select ≤12 columns. Do not select summary_json/detail_json.",
+  "Rules: one non-recursive SELECT/WITH statement over the 11 relations above, no comments/semicolons/DDL/DML, standard scalar/aggregate/date/window functions only (no string_agg/array_agg/json_agg/unnest/generate_series), ≤1500 chars, max 50 rows, 8 KB/row cap, 3s timeout. Aggregate in SQL and select ≤12 columns. Never select summary_json/detail_json.",
 ].join("\n");
 
 const ReadonlySqlArgs = z.object({
@@ -1384,6 +1408,7 @@ async function runReadonlySqlTool(args: unknown, ctx: ToolContext): Promise<Tool
     evidence: {
       ...evidence,
       totalMatchCount: result.rowCount,
+      ...(result.truncated ? { totalIsTruncated: true } : {}),
       appliedFilters: ["read-only SQL", "tenant RLS"],
       summaryMetrics: [],
     },

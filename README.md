@@ -83,7 +83,7 @@ Exact verified totals on the live **Supabase PostgreSQL 17** snapshot (`2025-12-
 
 ### Automated Checks & Audits
 - **Static checks:** `npm run typecheck` (`tsc --noEmit`, `strict` + `noUncheckedIndexedAccess` → 0 errors), `npm run lint` (`eslint . --max-warnings=0`, `no-explicit-any: error` → 0 warnings).
-- **Unit tests (`npm run test:unit`):** **110 passed** (8 files — contracts, auth/CSRF/streaming reader, CSV escaping & formatting, pure planning math + edge cases + 50-SKU zero-`NaN` stress test, `validateReadonlySql` adversarial suite, `aggregateInventory`/`allocateReorderBudget` deterministic math, mocked `gpt-6.2-sol` SSE loop + 5-tool cap, and `/api/ask` + `/api/ask/stream` handlers).
+- **Unit tests (`npm run test:unit`):** **114 passed** (8 files — contracts, auth/CSRF/streaming reader, CSV escaping & formatting, pure planning math + edge cases + 50-SKU zero-`NaN` stress test, positive-allowlist `validateReadonlySql` adversarial suite, `aggregateInventory`/`allocateReorderBudget` deterministic math, strict UTF-8 `capToolOutput`, mocked `gpt-6.2-sol` SSE loop + completion/truncation/0-tool grounding/5-tool cap, and `/api/ask` + `/api/ask/stream` handlers).
 - **Database invariants (`npm run db:verify`):** **38 passed** (0/0/0/0/0 balance/continuity/receipt/shipment/PO errors, `RLS missing=0`, `security_invoker=true`, API role lockdown, `meridian_app` write/audit-read `42501` denials, plus `meridian_ai_reader` solo role check, `10/10` per-tenant RLS policies, `SELECT users → 42501`, `0 rows` without `app.tenant_id`, and `200 rows` with `app.tenant_id`).
 - **Integration tests (`npm run test:integration`):** **22 passed** (tenant isolation, session revocation, 8-way concurrent login burst `5× 401 / 3× 429`, 6× consecutive successful logins refunding slots to `0`, missing opening inventory error, all 7 sample Ask questions + `sku_comparison` numeric parity, `15/min` Ask `429 + Retry-After`, `POST /api/ask/stream` auth/CSRF/SSE framing, real-Postgres `meridian_ai_reader` `42501` denials + cross-tenant RLS + `LIMIT 50` cap, and audit privacy).
 - **Playwright E2E (`npm run test:e2e`):** **22 passed, 2 skipped, 0 failed** across `desktop-chromium` (`1440×900`) and `mobile-chromium` (`412px`, Pixel 7) — zero console errors, zero page errors, zero hydration warnings, zero mobile horizontal overflow, including multi-turn thread, `"New thread"` reset, and conversational `"who are you?"` intro. *(The 2 deliberate viewport skips keep Ask calls well under the 15/min limit.)*
@@ -150,7 +150,7 @@ npm run dev
 | --- | --- |
 | `npm run typecheck` | Strict TypeScript check (`tsc --noEmit`) |
 | `npm run lint` | ESLint with `--max-warnings=0` |
-| `npm run test:unit` | Fast offline domain & security unit tests (110 tests) |
+| `npm run test:unit` | Fast offline domain & security unit tests (114 tests) |
 | `npm run test:integration` | Real-Postgres API, concurrency, grants, `meridian_ai_reader` RLS & Ask parity tests (22 tests) |
 | `npm run db:reset` | Run `db:migrate && db:seed && db:materialize && db:verify` |
 | `npm run build && npm run start` | Production build & server |

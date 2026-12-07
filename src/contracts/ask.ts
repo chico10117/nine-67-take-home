@@ -203,6 +203,8 @@ export const AskResponseDtoSchema = z.discriminatedUnion("status", [
       columns: z.array(AskColumnSchema),
       rows: z.array(AskRowSchema),
       assumptions: z.array(z.string()),
+      /** True when the underlying source hit a hard row cap (e.g. SQL LIMIT 50) without computing an exact total. */
+      totalIsTruncated: z.boolean().optional(),
       /** Grounded assistant prose (Markdown subset). Every number in it came from a tool result. */
       narrative: z.string().optional(),
       parserModel: z.string().nullable().optional(),

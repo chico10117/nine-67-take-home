@@ -250,6 +250,10 @@ async function callRound(body: Record<string, unknown>, options: RoundOptions): 
       throw new AssistantError("invalid_response", response.status);
     }
     const output = outputOf(payload);
+    const status = typeof payload === "object" && payload !== null && "status" in payload ? payload.status : undefined;
+    if (typeof status === "string" && status !== "completed") {
+      throw new AssistantError("invalid_response", response.status);
+    }
     const text = textFrom(output);
     if (text) options.onDelta(text);
     return { text, calls: dedupeCalls(functionCallsFrom(output)) };
@@ -258,6 +262,7 @@ async function callRound(body: Record<string, unknown>, options: RoundOptions): 
   let text = "";
   const calls: FunctionCall[] = [];
   let finalOutput: unknown;
+  let completed = false;
   let failed = false;
   await readSseFrames(response.body, (frame) => {
     if (typeof frame !== "object" || frame === null || !("type" in frame)) return;
@@ -267,13 +272,20 @@ async function callRound(body: Record<string, unknown>, options: RoundOptions): 
       options.onDelta(frame.delta);
     } else if (type === "response.output_item.done" && "item" in frame) {
       calls.push(...functionCallsFrom([frame.item]));
-    } else if ((type === "response.completed" || type === "response.incomplete") && "response" in frame) {
-      finalOutput = outputOf(frame.response);
-    } else if (type === "response.failed" || type === "error") {
+    } else if (type === "response.completed" && "response" in frame) {
+      const resp = frame.response;
+      const respStatus = typeof resp === "object" && resp !== null && "status" in resp ? resp.status : undefined;
+      if (typeof respStatus === "string" && respStatus !== "completed") {
+        failed = true;
+      } else {
+        completed = true;
+        finalOutput = outputOf(resp);
+      }
+    } else if (type === "response.incomplete" || type === "response.failed" || type === "error") {
       failed = true;
     }
   });
-  if (failed) throw new AssistantError("invalid_response", response.status);
+  if (failed || !completed) throw new AssistantError("invalid_response", response.status);
   if (calls.length === 0) calls.push(...functionCallsFrom(finalOutput));
   if (text.length === 0) {
     const fallbackText = textFrom(finalOutput);
@@ -320,16 +332,39 @@ interface AssembleArgs {
   readonly usedSql: boolean;
 }
 
+const STATIC_BRAND_DOLLARS = new Set(["$80m", "$80.00m", "$80"]);
+const DOLLAR_TOKEN = /\$[\d,]+(?:\.\d+)?[kmb]?/gi;
+
+/** Rejects brand-new dollar figures invented in a 0-tool turn (not from context, question, or prior thread). */
+function hasUngroundedCurrencyWithoutTools(
+  narrative: string,
+  question: string,
+  history: readonly AskHistoryMessage[],
+): boolean {
+  const matches = narrative.match(DOLLAR_TOKEN);
+  if (!matches || matches.length === 0) return false;
+  const known = new Set<string>(STATIC_BRAND_DOLLARS);
+  for (const source of [question, ...history.map((m) => m.content)]) {
+    for (const token of source.match(DOLLAR_TOKEN) ?? []) known.add(token.toLowerCase());
+  }
+  return matches.some((token) => !known.has(token.toLowerCase()));
+}
+
 function assembleResponse(args: AssembleArgs): AskResponseDto {
   const { table, metrics, filters } = pickEvidence(args.evidences);
-  const steps = args.traces.length > 0
-    ? args.traces.map((trace) => `${trace.label} — ${trace.summary}`)
-    : ["Answered from the assistant's Meridian context — no data tools were needed."];
-  steps.push(`Composed the answer from tool results only (${args.model}, reasoning ${args.effort}).`);
+  const usedTools = args.traces.length > 0;
+  const steps = usedTools
+    ? [
+        ...args.traces.map((trace) => `${trace.label} — ${trace.summary}`),
+        `Composed the answer from read-only tool results (${args.model}, reasoning ${args.effort}).`,
+      ]
+    : [`Conversational response (${args.model}, reasoning ${args.effort}) — no snapshot data tools were queried.`];
   const assumptions = [
-    `Snapshot ${formatShortDate(args.snapshot.asOfDate)} · policy ${args.snapshot.policyVersion}. Figures come from read-only tool results; the model wrote the prose only.`,
+    usedTools
+      ? `Snapshot ${formatShortDate(args.snapshot.asOfDate)} · policy ${args.snapshot.policyVersion}. Grounded figures come from read-only tool outputs; the model authored the summary prose.`
+      : `Snapshot ${formatShortDate(args.snapshot.asOfDate)} · policy ${args.snapshot.policyVersion}. Conversational reply — no database rows were queried for this turn.`,
   ];
-  if (args.usedSql) assumptions.push("Ad-hoc SQL ran as meridian_ai_reader: SELECT-only, tenant row-level security, read-only transaction, 3s timeout.");
+  if (args.usedSql) assumptions.push("Ad-hoc SQL ran as meridian_ai_reader: positive allowlist, SELECT-only, tenant row-level security, read-only transaction, 3s timeout, 8 KB/row cap.");
   return AskResponseDtoSchema.parse({
     status: "answered",
     requestId: args.requestId,
@@ -347,6 +382,7 @@ function assembleResponse(args: AssembleArgs): AskResponseDto {
     columns: table?.columns ?? [],
     rows: table?.rows ?? [],
     assumptions,
+    ...(table?.totalIsTruncated ? { totalIsTruncated: true } : {}),
     narrative: args.narrative,
     parserModel: args.model,
     toolTrace: [...args.traces],
@@ -442,8 +478,25 @@ export async function runGroundedAssistant(params: GroundedAssistantParams): Pro
 
       if (result.calls.length === 0 || forceFinal) break;
 
+      // Preserve any assistant text emitted alongside function calls in the stateless input log.
+      if (result.text.trim().length > 0) {
+        input.push({ role: "assistant", content: result.text.trim() });
+      }
+
       for (const call of result.calls) {
-        if (toolCount >= MAX_TOOL_CALLS_PER_TURN) break;
+        if (controller.signal.aborted) {
+          return { ok: false, reason: params.signal?.aborted && !timedOut ? "aborted" : "timeout", toolCount };
+        }
+        if (toolCount >= MAX_TOOL_CALLS_PER_TURN) {
+          // Pair every excess function_call with an explicit budget-exhausted output for clean continuation.
+          input.push({ type: "function_call", call_id: call.call_id, name: call.name, arguments: call.arguments });
+          input.push({
+            type: "function_call_output",
+            call_id: call.call_id,
+            output: JSON.stringify({ error: "tool_budget_reached", message: `Limit of ${MAX_TOOL_CALLS_PER_TURN} tool calls per turn reached. Summarize gathered evidence now.` }),
+          });
+          continue;
+        }
         emit({ type: "status", label: toolStatus(registry, call.name) });
         const startedAt = Date.now();
         const outcome = await executeTool(registry, call.name, call.arguments, ctx);
@@ -468,6 +521,9 @@ export async function runGroundedAssistant(params: GroundedAssistantParams): Pro
 
     const finalNarrative = narrative.trim();
     if (finalNarrative.length === 0) return { ok: false, reason: "invalid_response", toolCount };
+    if (traces.length === 0 && hasUngroundedCurrencyWithoutTools(finalNarrative, params.question, params.history ?? [])) {
+      return { ok: false, reason: "invalid_response", toolCount };
+    }
     const response = assembleResponse({
       requestId: params.requestId,
       snapshot: params.snapshot,

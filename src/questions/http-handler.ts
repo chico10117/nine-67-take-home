@@ -195,19 +195,26 @@ export function createAskStreamPostHandler(deps: AskHandlerDeps): (request: Requ
       if (!preflight.ok) return preflight.response;
 
       const { session, payload } = preflight;
+      const streamAbort = new AbortController();
+      const onRequestAbort = () => streamAbort.abort();
+      if (request.signal.aborted) streamAbort.abort();
+      request.signal.addEventListener("abort", onRequestAbort, { once: true });
+
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
           let closed = false;
           const send = (event: AskStreamEvent) => {
-            if (closed) return;
+            if (closed || streamAbort.signal.aborted) return;
             try {
               const validated = AskStreamEventSchema.parse(event);
               controller.enqueue(encoder.encode(`data: ${JSON.stringify(validated)}\n\n`));
             } catch {
               closed = true;
+              streamAbort.abort();
             }
           };
           const finish = () => {
+            request.signal.removeEventListener("abort", onRequestAbort);
             if (closed) return;
             closed = true;
             try {
@@ -228,7 +235,7 @@ export function createAskStreamPostHandler(deps: AskHandlerDeps): (request: Requ
               env: deps.env,
               fetchFn: deps.fetchFn,
               onEvent: send,
-              signal: request.signal,
+              signal: streamAbort.signal,
             });
 
             send({ type: "done", response: answered.response });
@@ -248,7 +255,7 @@ export function createAskStreamPostHandler(deps: AskHandlerDeps): (request: Requ
               console.error(`[ask-stream] audit write failed requestId=${session.requestId}`);
             }
           } catch (error: unknown) {
-            if (!(error instanceof AskAbortedError)) {
+            if (!(error instanceof AskAbortedError) && !streamAbort.signal.aborted) {
               console.error(`[ask-stream] handler error requestId=${session.requestId}`);
               send({
                 type: "error",
@@ -259,6 +266,10 @@ export function createAskStreamPostHandler(deps: AskHandlerDeps): (request: Requ
           } finally {
             finish();
           }
+        },
+        cancel() {
+          streamAbort.abort();
+          request.signal.removeEventListener("abort", onRequestAbort);
         },
       });
 
