@@ -63,7 +63,7 @@ export function LoginForm({ nextPath = "/" }: { nextPath?: string }) {
   const field = "mt-1 block h-10 w-full rounded-lg border bg-card px-3 text-[14px] text-ink placeholder:text-ink-3 focus:border-brand focus:outline-none focus-visible:outline-2 focus-visible:outline-brand";
 
   return (
-    <form onSubmit={onSubmit} noValidate className="space-y-4" aria-describedby={formError ? "login-error" : undefined}>
+    <form method="post" onSubmit={onSubmit} noValidate className="space-y-4" aria-describedby={formError ? "login-error" : undefined}>
       <div role="alert" id="login-error" aria-live="assertive" className={cx(formError ? "rounded-lg border border-critical/30 bg-critical-soft px-3 py-2 text-[13px] text-critical" : "sr-only")}>
         {formError ?? ""}
       </div>
